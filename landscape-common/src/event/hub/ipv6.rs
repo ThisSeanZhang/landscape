@@ -66,6 +66,11 @@ impl IPv6AssignEventSender {
         self.tx.send(event).await
     }
 
+    /// Observers of the same hub must not keep its dispatcher alive.
+    pub fn downgrade(&self) -> mpsc::WeakSender<IPv6AssignEvent> {
+        self.tx.downgrade()
+    }
+
     pub fn try_send(
         &self,
         event: IPv6AssignEvent,

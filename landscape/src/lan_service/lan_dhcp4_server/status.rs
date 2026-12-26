@@ -40,7 +40,7 @@ pub enum IpAllocSource {
     Declined,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StaticBindingEntry {
     pub ipv4: Ipv4Addr,
     pub custom_options: Vec<CustomDhcpOption>,
@@ -153,6 +153,12 @@ impl DhcpV4AssignStatus {
 
     pub fn add_or_update_binding(&mut self, mac: MacAddr, entry: StaticBindingEntry) {
         let ip = entry.ipv4;
+
+        // The dynamic offer is also its expiry record. Release it before
+        // replacing it, including when the MAC is reserving its current IP.
+        if let Some(old) = self.offered_ip.get(&mac) {
+            self.release_ip(&mac, old.ip);
+        }
 
         let kicked = if matches!(self.allocated_host.get(&ip), Some(IpAllocSource::Dynamic)) {
             self.find_dynamic_owner_of_ip(ip).map(|z_mac| {
@@ -390,12 +396,15 @@ impl DhcpV4AssignStatus {
     }
 
     pub fn release_ip(&mut self, mac: &MacAddr, ip: Ipv4Addr) -> bool {
-        if self.offered_ip.remove(mac).is_some() {
-            self.allocated_host.remove(&ip);
-            true
-        } else {
-            false
+        // A delayed RELEASE may refer to an address already leased to another MAC.
+        if self.offered_ip.get(mac).is_none_or(|offer| offer.is_static || offer.ip != ip)
+            || self.allocated_host.get(&ip) != Some(&IpAllocSource::Dynamic)
+        {
+            return false;
         }
+        self.offered_ip.remove(mac);
+        self.allocated_host.remove(&ip);
+        true
     }
 
     pub fn conflicts_with_static_binding(&self, mac_addr: &MacAddr, ip_addr: Ipv4Addr) -> bool {
@@ -611,6 +620,68 @@ mod tests {
         assert_eq!(cache.ip, ip);
         assert_eq!(cache.prev_ip, None);
         assert_eq!(status.allocated_host.get(&ip), Some(&IpAllocSource::Static(mac)));
+    }
+
+    #[test]
+    fn converting_a_dynamic_lease_to_static_releases_only_its_previous_ip() {
+        let mut status = DhcpV4AssignStatus::init_for_test(default_config());
+        let mac = make_mac("00:00:00:00:00:01");
+        let other = make_mac("00:00:00:00:00:02");
+        let old = status.offer_ip(&mac, None).unwrap();
+        assert!(status.ack_request(&mac, old, None, 300));
+        let other_ip = status.offer_ip(&other, None).unwrap();
+        let reserved = Ipv4Addr::new(192, 168, 5, 10);
+        assert!(![old, other_ip].contains(&reserved));
+        status.add_or_update_binding(
+            mac,
+            StaticBindingEntry {
+                ipv4: reserved,
+                custom_options: vec![],
+                filter_options: vec![],
+                device_id: None,
+                hostname: None,
+            },
+        );
+
+        assert!(!status.allocated_host.contains_key(&old));
+        assert!(status.offered_ip.values().all(|offer| offer.ip != old));
+        assert_eq!(status.offered_ip[&mac].ip, reserved);
+        assert!(status.offered_ip[&mac].is_static);
+        assert_eq!(status.offered_ip[&other].ip, other_ip);
+        assert_eq!(status.allocated_host[&other_ip], IpAllocSource::Dynamic);
+        assert!(status.ack_request(&make_mac("00:00:00:00:00:03"), old, None, 600));
+    }
+
+    #[test]
+    fn late_release_after_static_move_preserves_both_owners() {
+        let mut status = DhcpV4AssignStatus::init_for_test(default_config());
+        let mac = make_mac("00:00:00:00:00:01");
+        let other = make_mac("00:00:00:00:00:02");
+        let old = status.offer_ip(&mac, None).unwrap();
+        assert!(status.ack_request(&mac, old, None, 300));
+        let reserved = Ipv4Addr::new(192, 168, 5, 10);
+        status.add_or_update_binding(
+            mac,
+            StaticBindingEntry {
+                ipv4: reserved,
+                custom_options: vec![],
+                filter_options: vec![],
+                device_id: None,
+                hostname: None,
+            },
+        );
+        assert!(status.ack_request(&other, old, None, 600));
+
+        assert!(!status.release_ip(&mac, old));
+        assert!(!status.release_ip(&mac, reserved));
+        assert!(!status.release_ip(&other, reserved));
+        assert_eq!(status.offered_ip[&mac].ip, reserved);
+        assert!(status.offered_ip[&mac].is_static);
+        assert_eq!(status.allocated_host[&reserved], IpAllocSource::Static(mac));
+        assert_eq!(status.offered_ip[&other].ip, old);
+        assert_eq!(status.allocated_host[&old], IpAllocSource::Dynamic);
+        assert!(status.release_ip(&other, old));
+        assert!(!status.allocated_host.contains_key(&old));
     }
 
     #[test]

@@ -125,6 +125,7 @@ pub(crate) async fn build_app(
     );
     route_service.spawn_kernel_default_sync_loop();
 
+    let dst_ip_publication = Arc::default();
     let flow_rule_service = startup_phase!(
         "flow_rule_service.new",
         FlowRuleService::new(
@@ -134,6 +135,7 @@ pub(crate) async fn build_app(
             event_handle.subscribe_device(),
             event_handle.subscribe_wan_changes(),
             ebpf_rt.clone().flow_rules(),
+            Arc::clone(&dst_ip_publication),
         )
         .await
     );
@@ -273,7 +275,7 @@ pub(crate) async fn build_app(
         dao_event_source,
         ebpf_rt.clone().ipv6_dao_filter(),
     )
-    .await;
+    .await?;
     let ddns_service = DdnsService::new(
         db_store_provider.clone(),
         route_service.clone(),
@@ -292,6 +294,7 @@ pub(crate) async fn build_app(
         geo_ip_service.clone(),
         dst_ip_service_tx.subscribe(),
         ebpf_rt.clone().flow_rules(),
+        dst_ip_publication,
     )
     .await;
     let firewall_blacklist_service = FirewallBlacklistService::new(
@@ -384,7 +387,7 @@ pub(crate) async fn build_app(
         event_handle.subscribe_device(),
         ebpf_rt.clone().mac_binding(),
     )
-    .await;
+    .await?;
 
     // Start member forwarding after the SVI services have begun publishing routes.
     let lan_lifecycle = Arc::new(

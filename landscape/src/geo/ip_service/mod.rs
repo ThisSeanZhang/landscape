@@ -1,6 +1,7 @@
 use landscape_common::{
     concurrency::task_label,
     database::controller::ConfigStoreController,
+    database::error::DbError,
     database::store::{Change, ConfigStore},
     domain::flow::QOS_UNSET,
     domain::flow::ip_mark::{IpMarkInfo, WanIPRuleSource, WanIpRuleConfig},
@@ -143,16 +144,8 @@ impl GeoIpService {
         self.tasks.cancel_task(id)
     }
 
-    pub async fn extend_geo_key_ips(
-        &self,
-        geo_key: &landscape_common::domain::geo::GeoConfigKey,
-        output: &mut Vec<landscape_common::domain::flow::ip_mark::IpConfig>,
-    ) {
-        if let Err(e) =
-            self.cache.extend_cidrs(&geo_key.name, &geo_key.key, output, |cidr| cidr).await
-        {
-            tracing::error!("load geo ip cache {}/{} failed: {}", geo_key.name, geo_key.key, e);
-        }
+    pub(crate) fn reader(&self) -> GeoIpReader {
+        GeoIpReader { cache: self.cache.clone() }
     }
 
     fn notify_dst_ip_updated(&self, changed_keys: HashSet<GeoFileCacheKey>) {
@@ -160,47 +153,6 @@ impl GeoIpService {
             return;
         }
         let _ = self.dst_ip_events_tx.send(DstIpEvent::GeoIpUpdated { changed_keys });
-    }
-
-    pub async fn convert_config_to_runtime_rule(
-        &self,
-        configs: Vec<WanIpRuleConfig>,
-    ) -> Vec<IpMarkInfo> {
-        // Keep one `IpMarkInfo` per CIDR. Building the candidates first and
-        // deduplicating in place avoids a second full HashSet while large GEO
-        // entries are being converted.
-        let mut result = Vec::new();
-        for config in configs.into_iter() {
-            let priority = config.index as u16;
-            let mark = config.mark;
-            let qos = config.qos.map_or(QOS_UNSET, |q| q.minor());
-            for each in config.source.into_iter() {
-                match each {
-                    WanIPRuleSource::GeoKey(config_key) => {
-                        if let Err(e) = self
-                            .cache
-                            .extend_cidrs(&config_key.name, &config_key.key, &mut result, |cidr| {
-                                IpMarkInfo { mark, cidr, priority, qos }
-                            })
-                            .await
-                        {
-                            tracing::error!(
-                                "load geo ip cache {}/{} failed: {}",
-                                config_key.name,
-                                config_key.key,
-                                e
-                            );
-                        }
-                    }
-                    WanIPRuleSource::Config(cidr) => {
-                        result.push(IpMarkInfo { mark, cidr, priority, qos });
-                    }
-                    WanIPRuleSource::Port(_) => {}
-                }
-            }
-        }
-
-        finalize_runtime_rules(result)
     }
 
     fn spawn_geo_task(
@@ -422,6 +374,58 @@ impl GeoIpService {
             }
         }
         apply
+    }
+}
+
+/// Observers only need cache access. Holding a GeoIpService would also keep
+/// the sending end of their own event channel alive.
+#[derive(Clone)]
+pub(crate) struct GeoIpReader {
+    pub(crate) cache: IpCacheRepository,
+}
+
+impl GeoIpReader {
+    pub(crate) async fn extend_geo_key_ips(
+        &self,
+        geo_key: &landscape_common::domain::geo::GeoConfigKey,
+        output: &mut Vec<landscape_common::domain::flow::ip_mark::IpConfig>,
+    ) -> Result<(), DbError> {
+        self.cache.extend_cidrs(&geo_key.name, &geo_key.key, output, |cidr| cidr).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn convert_config_to_runtime_rule(
+        &self,
+        configs: Vec<WanIpRuleConfig>,
+    ) -> Result<Vec<IpMarkInfo>, DbError> {
+        // Keep one `IpMarkInfo` per CIDR. Building the candidates first and
+        // deduplicating in place avoids a second full HashSet while large GEO
+        // entries are being converted.
+        let mut result = Vec::new();
+        for config in configs.into_iter() {
+            let priority = config.index as u16;
+            let mark = config.mark;
+            let qos = config.qos.map_or(QOS_UNSET, |q| q.minor());
+            for each in config.source.into_iter() {
+                match each {
+                    WanIPRuleSource::GeoKey(config_key) => {
+                        // Propagate even a partial stream failure. The observer must
+                        // reload the current rule set before resolving this key again.
+                        self.cache
+                            .extend_cidrs(&config_key.name, &config_key.key, &mut result, |cidr| {
+                                IpMarkInfo { mark, cidr, priority, qos }
+                            })
+                            .await?;
+                    }
+                    WanIPRuleSource::Config(cidr) => {
+                        result.push(IpMarkInfo { mark, cidr, priority, qos });
+                    }
+                    WanIPRuleSource::Port(_) => {}
+                }
+            }
+        }
+
+        Ok(finalize_runtime_rules(result))
     }
 }
 

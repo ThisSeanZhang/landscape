@@ -19,7 +19,7 @@ use landscape_common::domain::flow::dataplane::FlowRuleDataplane;
 use landscape_common::domain::lan::ipv6::dataplane::Ip6DaoFilterDataplane;
 use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
 use landscape_common::domain::lan::route::dataplane::LanRouteDataplane;
-use landscape_common::domain::wan::firewall::dataplane::FirewallDataplane;
+use landscape_common::domain::wan::firewall::dataplane::{BlacklistSyncError, FirewallDataplane};
 use landscape_common::domain::wan::nat::dataplane::NatDataplane;
 use landscape_common::domain::wan::route::dataplane::WanRouteDataplane;
 use landscape_common::ebpf::DataplaneGuard;
@@ -61,7 +61,17 @@ impl FirewallDataplane for EbpfFirewallDataplane {
         new_ips: Vec<landscape_common::domain::flow::ip_mark::IpConfig>,
         old_ips: Vec<landscape_common::domain::flow::ip_mark::IpConfig>,
     ) {
-        maps::firewall::sync_firewall_blacklist(&self.rt.paths, new_ips, old_ips);
+        if let Err(error) = self.try_sync_blacklist(new_ips, old_ips) {
+            tracing::error!(%error, "failed to publish firewall blacklist");
+        }
+    }
+
+    fn try_sync_blacklist(
+        &self,
+        new_ips: Vec<landscape_common::domain::flow::ip_mark::IpConfig>,
+        old_ips: Vec<landscape_common::domain::flow::ip_mark::IpConfig>,
+    ) -> Result<(), BlacklistSyncError> {
+        maps::firewall::sync_firewall_blacklist(&self.rt.paths, new_ips, old_ips)
     }
 }
 

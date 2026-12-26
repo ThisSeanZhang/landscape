@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use futures::FutureExt;
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::{
     error::DbError,
@@ -6,12 +9,92 @@ use landscape_common::database::{
 use landscape_common::domain::device::{
     DeviceTag, EnrolledDevice, EnrolledDeviceConfigError, EnrolledDeviceError,
 };
-use landscape_common::event::hub::{EnrolledDeviceEvent, EnrolledDeviceEventSender};
+use landscape_common::event::hub::{
+    EnrolledDeviceEvent, EnrolledDeviceEventReader, EnrolledDeviceEventSender,
+};
 use landscape_database::dhcp_v4_server::repository::DHCPv4ServerRepository;
 use landscape_database::enrolled_device::repository::EnrolledDeviceRepository;
 use landscape_database::enrolled_device::tag::DeviceTagRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
+use tokio::sync::{Notify, broadcast::error::RecvError};
 use uuid::Uuid;
+
+use super::PendingResync;
+
+/// Consumers that reload from the store only need one wakeup per ready batch.
+pub(crate) async fn observe_device_batches<F: Future<Output = Result<(), DbError>>>(
+    reader: EnrolledDeviceEventReader,
+    observer: &str,
+    signal: &Notify,
+    refresh: impl FnMut() -> F,
+) {
+    observe_device_changes(reader, observer, signal, |_| None::<std::future::Ready<()>>, refresh)
+        .await;
+}
+
+/// LAN services handle individual changes while current. A missed event or
+/// failed read forces a full snapshot, regardless of subsequent events.
+pub(crate) async fn observe_device_changes<
+    U: Future<Output = ()>,
+    F: Future<Output = Result<(), DbError>>,
+>(
+    mut reader: EnrolledDeviceEventReader,
+    observer: &str,
+    signal: &Notify,
+    mut incremental: impl FnMut(EnrolledDeviceEvent) -> Option<U>,
+    mut refresh: impl FnMut() -> F,
+) {
+    let mut pending = PendingResync::default();
+    loop {
+        let missed = tokio::select! {
+            biased;
+            _ = pending.retry(), if pending.is_pending() => 0,
+            _ = signal.notified(), if !pending.is_pending() => 0,
+            event = reader.recv() => match event {
+                Err(RecvError::Closed) => break,
+                _ if pending.is_pending() => continue,
+                Ok(event) => {
+                    if let Some(update) = incremental(event) {
+                        update.await;
+                        continue;
+                    }
+                    0
+                }
+                Err(RecvError::Lagged(n)) => n,
+            }
+        };
+        drain_device_events(&mut reader, observer, missed);
+        pending.record(observer, refresh().await);
+    }
+}
+
+/// Read all LANs together so a failed read cannot apply just one side of a move.
+pub(crate) async fn load_lan_bindings(
+    store: &EnrolledDeviceRepository,
+) -> Result<HashMap<Uuid, Vec<EnrolledDevice>>, DbError> {
+    let mut by_lan = HashMap::<_, Vec<_>>::new();
+    for device in store.list().await? {
+        if let Some(lan) = device.lan_network_id {
+            by_lan.entry(lan).or_default().push(device);
+        }
+    }
+    Ok(by_lan)
+}
+
+/// Drain *before* querying so changes committed during the read stay queued.
+/// The hub reader only exposes recv(), which is cancellation safe.
+fn drain_device_events(reader: &mut EnrolledDeviceEventReader, observer: &str, mut missed: u64) {
+    while let Some(event) = reader.recv().now_or_never() {
+        match event {
+            Ok(_) => {}
+            Err(RecvError::Lagged(n)) => missed += n,
+            Err(RecvError::Closed) => break,
+        }
+    }
+    if missed > 0 {
+        tracing::warn!(observer, missed, "missed enrolled device changes, resyncing");
+    }
+}
 
 #[derive(Clone)]
 pub struct EnrolledDeviceService {
@@ -107,5 +190,51 @@ impl ConfigStoreController for EnrolledDeviceService {
 
     async fn notify_deleted(&self, old: Self::Config) {
         let _ = self.device_sender.send(EnrolledDeviceEvent::Deleted { old }).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config_service::observer_test_support::burst;
+    use tokio::time::Instant;
+
+    #[tokio::test(start_paused = true)]
+    async fn closed_device_channel_stops_pending_retry_even_after_another_burst() {
+        let (tx, rx) = burst(1);
+        let signal = Notify::new();
+        let mut attempts = 0;
+        let observer = observe_device_batches(rx, "test", &signal, || {
+            attempts += 1;
+            std::future::ready(Err(DbError::database_msg("unavailable")))
+        });
+        let mut observer = Box::pin(observer);
+        assert!(futures::poll!(&mut observer).is_pending());
+        tx.send(EnrolledDeviceEvent::Deleted {
+            old: crate::config_service::observer_test_support::device(10, None),
+        })
+        .unwrap();
+        drop(tx);
+        tokio::time::timeout(std::time::Duration::from_millis(1), observer).await.unwrap();
+        assert_eq!(attempts, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_read_after_lag_retries_without_another_device_event() {
+        let (tx, rx) = burst(129);
+        let signal = Notify::new();
+        let mut attempts = vec![];
+        let start = Instant::now();
+        let mut sender = Some(tx);
+        observe_device_batches(rx, "test", &signal, || {
+            attempts.push(start.elapsed().as_millis());
+            if attempts.len() < 9 {
+                return std::future::ready(Err(DbError::database_msg("temporarily unavailable")));
+            }
+            drop(sender.take());
+            std::future::ready(Ok(()))
+        })
+        .await;
+        assert_eq!(attempts, [0, 100, 300, 700, 1500, 3100, 6300, 11300, 16300]);
     }
 }

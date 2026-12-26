@@ -670,6 +670,10 @@ impl Ipv6ServerStatus {
 
     // ── NA binding (enrolled device) ───────────────────────────────────────
 
+    pub(super) fn matches_static_binding(&self, mac: &MacAddr, ipv6: Option<Ipv6Addr>) -> bool {
+        self.na_static_by_mac.get(mac).copied() == ipv6.map(ipv6_suffix)
+    }
+
     /// Add/update or remove a static MAC→suffix binding from enrolled devices.
     /// `Some(ipv6)` = bind, `None` = unbind.
     pub fn update_device_binding(

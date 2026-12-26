@@ -7,6 +7,7 @@ use std::time::Duration;
 use landscape_common::LAND_ARP_SCAN_INTERVAL;
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
 use landscape_common::event::hub::{
@@ -19,14 +20,20 @@ use landscape_common::service::ServiceStatus;
 use landscape_common::service::controller::ConfigStoreServiceController;
 use landscape_common::service::manager::{ServiceKeyProvider, ServiceManager, ServiceStarterTrait};
 use landscape_database::dhcp_v4_server::repository::DHCPv4ServerRepository;
+use landscape_database::enrolled_device::repository::EnrolledDeviceRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use landscape_common::system::config::{DohRuntimeConfig, LanHostnameRuntimeConfig};
 
 use crate::LandscapeSingleIpInfo;
+use crate::config_service::{
+    enrolled_device_service::{load_lan_bindings, observe_device_changes},
+    init_lan_services,
+};
 use crate::get_iface_by_name;
 use crate::lan_service::lan_dhcp4_server::server::{DHCPv4Server, DhcpV4DnrRuntimeContext};
 use crate::lan_service::lan_dhcp4_server::status::{DhcpV4AssignStatus, StaticBindingEntry};
@@ -72,6 +79,7 @@ impl IfaceIpv4Cleanup {
 #[allow(dead_code)]
 pub struct DHCPv4ServerStarter {
     pub iface_status_map: Arc<RwLock<HashMap<String, Arc<Mutex<DhcpV4AssignStatus>>>>>,
+    binding_resync: Arc<Notify>,
     route_service: IpRouteService,
     db_provider: LandscapeDBServiceProvider,
     api_tls_resolver: SharedSniResolver,
@@ -103,6 +111,7 @@ impl DHCPv4ServerStarter {
             advertised_doh,
             lan_domain_state,
             iface_status_map: Arc::new(RwLock::new(HashMap::new())),
+            binding_resync: Arc::default(),
             ipv4_assign_sender,
             lan_discovery_sender,
             mac_binding,
@@ -161,8 +170,12 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
                     config.config.server_ip_addr,
                     config.config.network_mask,
                 )
-                .await
-                .unwrap_or_default();
+                .await;
+            let retry_bindings = bindings.is_err();
+            let bindings = bindings.unwrap_or_else(|error| {
+                tracing::error!(%error, "failed to read initial DHCPv4 bindings, scheduling resync");
+                Vec::new()
+            });
 
             let store_key = config.service_key();
 
@@ -170,6 +183,10 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
             let status_arc = Arc::new(Mutex::new(status));
             {
                 self.iface_status_map.write().await.insert(store_key.clone(), status_arc.clone());
+            }
+
+            if retry_bindings {
+                self.binding_resync.notify_one();
             }
 
             let svc_status = service_status.clone();
@@ -339,9 +356,9 @@ impl DHCPv4ServerManagerService {
         lan_domain_state: Arc<ArcSwap<LanHostnameRuntimeConfig>>,
         ipv4_assign_sender: IPv4AssignEventSender,
         lan_discovery_sender: LanDiscoveryEventSender,
-        mut device_reader: EnrolledDeviceEventReader,
+        device_reader: EnrolledDeviceEventReader,
         mac_binding: Arc<dyn MacBindingDataplane>,
-    ) -> Self {
+    ) -> Result<Self, DbError> {
         let store = store_service.dhcp_v4_server_store();
         let server_starter = DHCPv4ServerStarter::new(
             route_service,
@@ -353,39 +370,24 @@ impl DHCPv4ServerManagerService {
             lan_discovery_sender,
             mac_binding,
         );
-        let service =
-            ServiceManager::init(store.list().await.unwrap(), server_starter.clone()).await;
+        let service = init_lan_services(
+            task_label::task::DHCP_V4_SERVICE_OBSERVER,
+            server_starter.clone(),
+            || store.list(),
+        )
+        .await?;
 
-        let status_map = server_starter.iface_status_map.clone();
-        spawn_task(task_label::task::DHCP_V4_SERVICE_OBSERVER, async move {
-            while let Ok(event) = device_reader.recv().await {
-                let (old, new) = match &event {
-                    EnrolledDeviceEvent::Updated { old: Some(old), new }
-                        if old.same_dhcpv4_binding(new) =>
-                    {
-                        continue;
-                    }
-                    EnrolledDeviceEvent::Updated { old, new } => (old.as_ref(), Some(new)),
-                    EnrolledDeviceEvent::Deleted { old } => (Some(old), None),
-                };
-                let guard = status_map.read().await;
-                if let Some(device) = old
-                    && let Some(id) = device.lan_network_id
-                    && let Some(status) = guard.get(&id.to_string())
-                {
-                    status.lock().unwrap().remove_binding(&device.mac);
-                }
-                if let Some(device) = new
-                    && let Some(id) = device.lan_network_id
-                    && let Some(status) = guard.get(&id.to_string())
-                    && let Some(entry) = StaticBindingEntry::from_enrolled(device)
-                {
-                    status.lock().unwrap().add_or_update_binding(device.mac, entry);
-                }
-            }
-        });
+        spawn_task(
+            task_label::task::DHCP_V4_SERVICE_OBSERVER,
+            observe_bindings(
+                device_reader,
+                server_starter.iface_status_map.clone(),
+                store_service.enrolled_device_store(),
+                server_starter.binding_resync.clone(),
+            ),
+        );
 
-        Self { service, store, server_starter }
+        Ok(Self { service, store, server_starter })
     }
 
     /// The network and its legacy name have already been deleted in one transaction.
@@ -444,9 +446,145 @@ impl DHCPv4ServerManagerService {
     }
 }
 
+type DhcpStatuses = RwLock<HashMap<String, Arc<Mutex<DhcpV4AssignStatus>>>>;
+
+async fn observe_bindings(
+    device_reader: EnrolledDeviceEventReader,
+    status_map: Arc<DhcpStatuses>,
+    store: EnrolledDeviceRepository,
+    signal: Arc<Notify>,
+) {
+    let status_map = &*status_map;
+    observe_device_changes(
+        device_reader,
+        task_label::task::DHCP_V4_SERVICE_OBSERVER,
+        &signal,
+        |event| {
+            Some(async move {
+                let (old, new) = match &event {
+                    EnrolledDeviceEvent::Updated { old: Some(old), new }
+                        if old.same_dhcpv4_binding(new) =>
+                    {
+                        return;
+                    }
+                    EnrolledDeviceEvent::Updated { old, new } => (old.as_ref(), Some(new)),
+                    EnrolledDeviceEvent::Deleted { old } => (Some(old), None),
+                };
+                let guard = status_map.read().await;
+                if let Some(device) = old
+                    && let Some(id) = device.lan_network_id
+                    && let Some(status) = guard.get(&id.to_string())
+                {
+                    status.lock().unwrap().remove_binding(&device.mac);
+                }
+                if let Some(device) = new
+                    && let Some(id) = device.lan_network_id
+                    && let Some(status) = guard.get(&id.to_string())
+                    && let Some(entry) = StaticBindingEntry::from_enrolled(device)
+                {
+                    status.lock().unwrap().add_or_update_binding(device.mac, entry);
+                }
+            })
+        },
+        || resync_bindings(status_map, &store),
+    )
+    .await;
+}
+
+async fn resync_bindings(
+    status_map: &DhcpStatuses,
+    store: &EnrolledDeviceRepository,
+) -> Result<(), DbError> {
+    let servers = status_map.read().await.clone();
+    let mut devices = load_lan_bindings(store).await?;
+    for (key, status) in servers {
+        let Ok(id) = Uuid::parse_str(&key) else { continue };
+        let active = status_map.read().await;
+        if !active.get(&key).is_some_and(|current| Arc::ptr_eq(current, &status)) {
+            continue;
+        }
+        let mut status = status.lock().unwrap();
+        let bindings: HashMap<_, _> = devices
+            .remove(&id)
+            .unwrap_or_default()
+            .iter()
+            .filter(|d| d.ipv4.is_some_and(|ip| status.ip_range_start.contains(&ip)))
+            .filter_map(|d| StaticBindingEntry::from_enrolled(d).map(|entry| (d.mac, entry)))
+            .collect();
+        // Release stale reservations first, including both sides of an IP swap.
+        // Keep dynamic leases and unchanged offers intact.
+        let stale: Vec<_> = status
+            .static_bindings
+            .iter()
+            .filter(|(mac, old)| bindings.get(mac) != Some(*old))
+            .map(|(mac, _)| *mac)
+            .collect();
+        for mac in stale {
+            status.remove_binding(&mac);
+        }
+        for (mac, binding) in bindings {
+            if !status.static_bindings.contains_key(&mac) {
+                status.add_or_update_binding(mac, binding);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dhcp_observer_resyncs_static_bindings_after_lag_without_losing_dynamic_leases() {
+        use crate::config_service::observer_test_support::*;
+        use landscape_common::database::store::InternalConfigStore;
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let lan = network(&db, 1).await;
+        let store = db.enrolled_device_store();
+        let client = device(10, Some(lan));
+        let stale = device(11, Some(lan));
+        let mut outside = device(12, Some(lan));
+        outside.ipv4 = Some("192.168.6.12".parse().unwrap());
+        store.insert_unchecked(client.clone()).await.unwrap();
+        store.insert_unchecked(outside).await.unwrap();
+        store.insert_unchecked(device(13, Some(network(&db, 2).await))).await.unwrap();
+
+        let mut state = DhcpV4AssignStatus::from_config_and_devices(
+            &DHCPv4ServiceConfig::new(lan).config,
+            vec![stale.clone()],
+        );
+        let dynamic = device(14, None).mac;
+        let lease = state.offer_ip(&dynamic, None).unwrap();
+        let status = Arc::new(Mutex::new(state));
+        let servers = Arc::new(RwLock::new(HashMap::from([(lan.to_string(), status.clone())])));
+        let (tx, rx) = burst(129);
+        let task = retry_lagged_read(&store, "enrolled_devices", |conn| {
+            observe_bindings(rx, servers, EnrolledDeviceRepository::new(conn), Arc::default())
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !status.lock().unwrap().static_bindings.contains_key(&client.mac) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        {
+            let state = status.lock().unwrap();
+            assert_eq!(state.static_bindings.len(), 1);
+            assert_eq!(state.static_bindings[&client.mac].device_id, Some(client.id));
+            assert!(!state.ip_owner.contains_key(&stale.ipv4.unwrap()));
+            assert_eq!(state.offered_ip[&dynamic].ip, lease);
+        }
+
+        store.delete_and_get(client.id).await.unwrap();
+        tx.send(EnrolledDeviceEvent::Deleted { old: client }).unwrap();
+        drop(tx);
+        task.await.unwrap();
+        assert!(status.lock().unwrap().static_bindings.is_empty());
+    }
 
     #[test]
     fn iface_ipv4_cleanup_uses_dhcp_server_addr_and_mask() {

@@ -4,7 +4,10 @@
 use std::{collections::HashSet, net::IpAddr};
 
 use landscape_common::domain::flow::ip_mark::IpConfig;
-use libbpf_rs::{MapCore, MapFlags};
+use landscape_common::domain::wan::firewall::dataplane::{
+    BlacklistSyncError, valid_blacklist_prefix,
+};
+use libbpf_rs::{ErrorKind, MapCore, MapFlags};
 use zerocopy::IntoBytes;
 
 use crate::maps::LandscapeMapPath;
@@ -15,9 +18,9 @@ pub fn sync_firewall_blacklist(
     paths: &LandscapeMapPath,
     new_ips: Vec<IpConfig>,
     old_ips: Vec<IpConfig>,
-) {
-    let new_set: HashSet<IpConfig> = new_ips.into_iter().collect();
-    let old_set: HashSet<IpConfig> = old_ips.into_iter().collect();
+) -> Result<(), BlacklistSyncError> {
+    let new_set: HashSet<_> = new_ips.into_iter().filter(valid_blacklist_prefix).collect();
+    let old_set: HashSet<_> = old_ips.into_iter().filter(valid_blacklist_prefix).collect();
 
     let to_add: Vec<&IpConfig> = new_set.difference(&old_set).collect();
     let to_del: Vec<&IpConfig> = old_set.difference(&new_set).collect();
@@ -28,51 +31,36 @@ pub fn sync_firewall_blacklist(
     let (del_v4, del_v6): (Vec<&IpConfig>, Vec<&IpConfig>) =
         to_del.into_iter().partition(|ip| ip.ip.is_ipv4());
 
-    // IPv4 block map
-    if !add_v4.is_empty() || !del_v4.is_empty() {
-        match libbpf_rs::MapHandle::from_pinned_path(&paths.firewall_ipv4_block) {
-            Ok(map) => {
-                if !del_v4.is_empty()
-                    && let Err(e) = delete_blacklist_ipv4(&map, &del_v4)
-                {
-                    tracing::error!("del firewall blacklist ipv4: {e:?}");
-                }
-                if !add_v4.is_empty()
-                    && let Err(e) = add_blacklist_ipv4(&map, &add_v4)
-                {
-                    tracing::error!("add firewall blacklist ipv4: {e:?}");
-                }
+    sync_both_families(
+        || {
+            if add_v4.is_empty() && del_v4.is_empty() {
+                return Ok(());
             }
-            Err(e) => {
-                tracing::error!(
-                    "open pinned firewall_ipv4_block ({:?}) failed, skip ipv4 blacklist sync: {e}",
-                    paths.firewall_ipv4_block
-                );
+            let map = libbpf_rs::MapHandle::from_pinned_path(&paths.firewall_ipv4_block)?;
+            delete_blacklist_ipv4(&map, &del_v4)?;
+            add_blacklist_ipv4(&map, &add_v4)
+        },
+        || {
+            if add_v6.is_empty() && del_v6.is_empty() {
+                return Ok(());
             }
-        }
-    }
+            let map = libbpf_rs::MapHandle::from_pinned_path(&paths.firewall_ipv6_block)?;
+            delete_blacklist_ipv6(&map, &del_v6)?;
+            add_blacklist_ipv6(&map, &add_v6)
+        },
+    )
+}
 
-    // IPv6 block map
-    if !add_v6.is_empty() || !del_v6.is_empty() {
-        match libbpf_rs::MapHandle::from_pinned_path(&paths.firewall_ipv6_block) {
-            Ok(map) => {
-                if !del_v6.is_empty()
-                    && let Err(e) = delete_blacklist_ipv6(&map, &del_v6)
-                {
-                    tracing::error!("del firewall blacklist ipv6: {e:?}");
-                }
-                if !add_v6.is_empty()
-                    && let Err(e) = add_blacklist_ipv6(&map, &add_v6)
-                {
-                    tracing::error!("add firewall blacklist ipv6: {e:?}");
-                }
-            }
-            Err(e) => {
-                tracing::error!(
-                    "open pinned firewall_ipv6_block ({:?}) failed, skip ipv6 blacklist sync: {e}",
-                    paths.firewall_ipv6_block
-                );
-            }
+fn sync_both_families(
+    ipv4: impl FnOnce() -> libbpf_rs::Result<()>,
+    ipv6: impl FnOnce() -> libbpf_rs::Result<()>,
+) -> Result<(), BlacklistSyncError> {
+    match (ipv4(), ipv6()) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(BlacklistSyncError::Ipv4(error.to_string())),
+        (Ok(()), Err(error)) => Err(BlacklistSyncError::Ipv6(error.to_string())),
+        (Err(v4), Err(v6)) => {
+            Err(BlacklistSyncError::Both { ipv4: v4.to_string(), ipv6: v6.to_string() })
         }
     }
 }
@@ -113,7 +101,7 @@ fn delete_blacklist_ipv4<T: MapCore>(map: &T, ips: &[&IpConfig]) -> libbpf_rs::R
         }
     }
 
-    map.delete_batch(&keys, count, MapFlags::ANY, MapFlags::ANY)
+    delete_prefixes(map, &keys, count)
 }
 
 fn add_blacklist_ipv6<T: MapCore>(map: &T, ips: &[&IpConfig]) -> libbpf_rs::Result<()> {
@@ -154,5 +142,46 @@ fn delete_blacklist_ipv6<T: MapCore>(map: &T, ips: &[&IpConfig]) -> libbpf_rs::R
         }
     }
 
-    map.delete_batch(&keys, count, MapFlags::ANY, MapFlags::ANY)
+    delete_prefixes(map, &keys, count)
+}
+
+// A previous batch can have deleted some keys before a later operation
+// failed. A missing key must not prevent the retry from deleting the rest.
+fn delete_prefixes<T: MapCore>(map: &T, keys: &[u8], count: u32) -> libbpf_rs::Result<()> {
+    match map.delete_batch(keys, count, MapFlags::ANY, MapFlags::ANY) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            for key in keys.chunks_exact(map.key_size() as usize) {
+                if let Err(error) = map.delete(key)
+                    && error.kind() != ErrorKind::NotFound
+                {
+                    return Err(error);
+                }
+            }
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_ipv4_map_does_not_block_ipv6_and_reports_both_failures() {
+        let mut updated = false;
+        let full = || Err(libbpf_rs::Error::from_raw_os_error(libc::ENOSPC));
+        let result = sync_both_families(full, || {
+            updated = true;
+            Ok(())
+        });
+        assert!(updated);
+        assert!(matches!(result, Err(BlacklistSyncError::Ipv4(_))));
+        let error =
+            sync_both_families(full, || Err(libbpf_rs::Error::from_raw_os_error(libc::EIO)))
+                .unwrap_err();
+        let BlacklistSyncError::Both { ipv4, ipv6 } = error else { panic!() };
+        assert_eq!(ipv4, std::io::Error::from_raw_os_error(libc::ENOSPC).to_string());
+        assert_eq!(ipv6, std::io::Error::from_raw_os_error(libc::EIO).to_string());
+    }
 }

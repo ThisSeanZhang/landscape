@@ -35,15 +35,22 @@ impl StaticNatMappingV6Repository {
         wan_iid: u64,
         dynamic_device_ipv6s: &HashMap<DBId, HashSet<Ipv6Addr>>,
     ) -> Result<Vec<RuntimeStaticNatMappingV6Config>, DbError> {
-        let configs: Vec<StaticNatMappingV6Config> = self.list().await?;
+        Ok(Self::resolve_runtime_configs_v6(self.list().await?, wan_iid, dynamic_device_ipv6s))
+    }
 
-        Ok(configs
+    /// Resolve the same rule snapshot used to select the device addresses.
+    pub fn resolve_runtime_configs_v6(
+        configs: Vec<StaticNatMappingV6Config>,
+        wan_iid: u64,
+        dynamic_device_ipv6s: &HashMap<DBId, HashSet<Ipv6Addr>>,
+    ) -> Vec<RuntimeStaticNatMappingV6Config> {
+        configs
             .into_iter()
             .filter(|config| config.enable)
             .flat_map(|config| {
                 resolve_static_nat_mapping_v6_configs(config, dynamic_device_ipv6s, wan_iid)
             })
-            .collect())
+            .collect()
     }
 }
 
