@@ -74,6 +74,27 @@ impl DnsAnswer {
         answer
     }
 
+    /// A CNAME chain may remain after filtering removes the final RRset.
+    pub(super) fn retain_records(
+        &mut self,
+        query_type: RecordType,
+        mut keep: impl FnMut(&mut Record) -> bool,
+    ) {
+        let mut removed = false;
+        let mut retained = false;
+        self.records.retain_mut(|record| {
+            let allowed = keep(record);
+            if record.record_type() == query_type {
+                removed |= !allowed;
+                retained |= allowed;
+            }
+            allowed
+        });
+        if removed && !retained && self.response_code == ResponseCode::NoError {
+            self.is_negative = true;
+        }
+    }
+
     pub fn cacheable(&self) -> bool {
         !self.truncated
             && matches!(self.response_code, ResponseCode::NoError | ResponseCode::NXDomain)

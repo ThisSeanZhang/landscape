@@ -825,6 +825,64 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn mandatory_hint_loss_returns_and_caches_nodata() {
+            if !mark_supported_or_fail() {
+                return;
+            }
+            for ty in [RecordType::HTTPS, RecordType::SVCB] {
+                for (filter, binding) in [
+                    (FilterResult::Unfilter, "1 . mandatory=ipv4hint ipv4hint=192.168.1.1"),
+                    (FilterResult::Unfilter, "1 . mandatory=ipv6hint ipv6hint=fd00::1"),
+                    (
+                        FilterResult::OnlyIPv4,
+                        "1 . mandatory=ipv6hint ipv6hint=2606:4700:4700::1111",
+                    ),
+                    (FilterResult::OnlyIPv6, "1 . mandatory=ipv4hint ipv4hint=1.1.1.1"),
+                ] {
+                    let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+                    let mut rule = server_rule(&server, true);
+                    rule.resolve_mode.enable_ip_validation = Some(filter == FilterResult::Unfilter);
+                    rule.filter = filter.clone();
+                    let handler = make_test_handler(vec![rule], vec![]);
+                    let mut req = request();
+                    req.query_type = ty;
+                    let target = Name::from_ascii("service.example.com.").unwrap();
+                    let records = vec![
+                        Record::from_rdata(
+                            req.name.clone(),
+                            60,
+                            RData::CNAME(hickory_proto::rr::rdata::CNAME(target.clone())),
+                        ),
+                        Record::from_rdata(target, 60, RData::try_from_str(ty, binding).unwrap()),
+                    ];
+                    server.push_udp(ScriptedAction::Records(records.clone()));
+                    for _ in 0..2 {
+                        let message = wire_answer(&handler, &req).await;
+                        assert_eq!(message.metadata.response_code, ResponseCode::NoError);
+                        assert_eq!(message.answers.len(), 1);
+                        assert_eq!(message.answers[0].data, records[0].data);
+                    }
+                    assert_eq!(server.queries(), 1);
+                    let runtime = handler.snapshot.load_full();
+                    let key = (req.domain.raw_arc().clone(), ty);
+                    let cached = runtime.cache.get(&key).await.unwrap();
+                    assert!(cached.answer.is_negative);
+                    assert_eq!(cached.min_ttl, 5);
+
+                    // The admin view can bypass the family filter, but never IP validation.
+                    server.push_udp(ScriptedAction::Records(records));
+                    let report = handler.refresh_cache_entry(&req.domain, ty, false).await.unwrap();
+                    let expected = if filter == FilterResult::Unfilter { 1 } else { 2 };
+                    assert_eq!(report.records.unwrap().len(), expected);
+                    assert_eq!(report.cache_records.unwrap().len(), expected);
+                    assert_eq!(runtime.cache.get(&key).await.unwrap().min_ttl, 5);
+                    assert_eq!(wire_answer(&handler, &req).await.answers.len(), 1);
+                    assert_eq!(server.queries(), 2);
+                }
+            }
+        }
+
+        #[tokio::test]
         async fn admin_check_and_refresh_resolve_the_same_name_as_wire_queries() {
             if !mark_supported_or_fail() {
                 return;
