@@ -42,7 +42,8 @@ impl ActivePull {
             let frame = match result {
                 Ok(frame) => frame,
                 Err(error) => {
-                    tracing::warn!(%error, "Docker image pull failed");
+                    let task_id = self.0.lock().unwrap_or_else(|e| e.into_inner()).id;
+                    tracing::warn!(%task_id, %error, "Docker image pull failed");
                     return;
                 }
             };
@@ -226,14 +227,36 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_admission_only_evicts_finished_tasks() {
         let manager = PullManager::new();
-        let _head = manager.push_task("head".into()).await.unwrap();
-        let second = manager.push_task("second".into()).await.unwrap();
-        let mut pulls = tokio::task::JoinSet::new();
-        for i in 0..TASK_MAX_SIZE * 2 {
-            let manager = manager.clone();
-            pulls.spawn(async move { manager.push_task(i.to_string()).await });
-        }
         let mut active = Vec::new();
+        for i in 0..TASK_MAX_SIZE {
+            active.push(manager.push_task(format!("initial-{i}")).await.unwrap());
+        }
+        assert!(matches!(
+            manager.pull_img("full".into(), Some(client())).await,
+            Err(DockerError::PullQueueFull)
+        ));
+
+        // Finish in reverse order. The earlier admission must be evicted first.
+        drop(active.remove(2));
+        drop(active.remove(1));
+        let replacement = manager.push_task("replacement".into()).await.unwrap();
+        let info = manager.get_info().await;
+        assert!(info.iter().any(|task| task.img_name == "initial-2" && task.complete));
+        drop(replacement);
+
+        // All contenders race for the same two slots. Keep successful pulls alive.
+        let attempts = TASK_MAX_SIZE * 2;
+        let start = Arc::new(tokio::sync::Barrier::new(attempts + 1));
+        let mut pulls = tokio::task::JoinSet::new();
+        for i in 0..attempts {
+            let manager = manager.clone();
+            let start = start.clone();
+            pulls.spawn(async move {
+                start.wait().await;
+                manager.push_task(i.to_string()).await
+            });
+        }
+        start.wait().await;
         while let Some(result) = pulls.join_next().await {
             match result.unwrap() {
                 Ok(task) => active.push(task),
@@ -241,17 +264,10 @@ mod tests {
                 Err(err) => panic!("unexpected admission error: {err}"),
             }
         }
-        assert_eq!(active.len(), TASK_MAX_SIZE - 2);
-        assert!(matches!(
-            manager.pull_img("full".into(), Some(client())).await,
-            Err(DockerError::PullQueueFull)
-        ));
-        drop(second);
-        let _next = manager.push_task("next".into()).await.unwrap();
+        assert_eq!(active.len(), TASK_MAX_SIZE);
         let info = manager.get_info().await;
         assert_eq!(info.len(), TASK_MAX_SIZE);
-        assert_eq!(info.last().unwrap().img_name, "head");
-        assert_eq!(info[0].img_name, "next");
+        assert_eq!(info.last().unwrap().img_name, "initial-0");
         assert!(info.iter().all(|task| !task.complete));
     }
 }

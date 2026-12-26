@@ -17,6 +17,7 @@ pub struct PullImageReq {
 pub struct PullImgTask {
     pub id: Uuid,
     pub img_name: String,
+    /// True once the pull has ended, including failure, cancellation or early EOF.
     pub complete: bool,
     pub layer_current_info: HashMap<String, PullImgTaskItem>,
 }
