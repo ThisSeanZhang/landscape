@@ -21,6 +21,10 @@ export default {
     key: "Key",
   },
   geo_ip: {
+    unsupported_options:
+      "GeoIP matches the address set as-is. Clear unsupported inverse and attribute options before saving or disabling this rule. Address sets and other sources will stay in place.",
+    clear_options: "Clear unsupported options",
+    empty_attribute: "Empty attribute",
     entries: "GeoIP keys",
     select_entry: "Select a GeoIP key to view its networks",
     matched_rules: "Matching networks",

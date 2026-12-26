@@ -19,6 +19,10 @@ export default {
     key: "Key",
   },
   geo_ip: {
+    unsupported_options:
+      "GeoIP 只按地址集匹配。请先清除不生效的反向匹配和属性筛选，再保存或停用规则。原有地址集和其他来源会保留。",
+    clear_options: "清除不支持的选项",
+    empty_attribute: "空属性",
     entries: "GeoIP 条目",
     select_entry: "请选择一个 GeoIP 条目查看网段",
     matched_rules: "命中该 IP 的网段",

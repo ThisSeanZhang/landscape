@@ -145,9 +145,9 @@ pub struct GeoConfigKey {
 }
 
 impl GeoConfigKey {
-    // Check IP consumers at write time only. GeoSite uses both options, and
-    // old GeoIP rows must still deserialize so they can be fixed or deleted.
-    pub(crate) fn validate_geo_ip(&self) -> Result<(), super::GeoConfigError> {
+    /// Only IP consumers reject these options. GeoSite uses both, and legacy
+    /// GeoIP rows must still deserialize for editing and backup export.
+    pub fn validate_geo_ip(&self) -> Result<(), super::GeoConfigError> {
         if self.inverse || self.attribute_key.is_some() {
             return Err(super::GeoConfigError::IpUnsupportedKeyOptions);
         }

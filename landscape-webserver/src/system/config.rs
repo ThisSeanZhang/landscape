@@ -326,6 +326,38 @@ targets = [{{ address = "127.0.0.1", port = 443 }}]
     }
 
     #[tokio::test]
+    async fn unsupported_geoip_options_report_the_snapshot_path_on_upload() {
+        let home = tempfile::tempdir().unwrap();
+        for (section, extra, option) in [
+            ("firewall_blacklists", "", "inverse = true"),
+            ("dst_ip_mark", "index = 1", "attribute_key = ''"),
+        ] {
+            let content = format!(
+                r#"
+                version = "{VERSION}"
+                [[{section}]]
+                enable = true
+                remark = ""
+                {extra}
+                source = [{{ t = "geo_key", name = "test", key = "CN", {option} }}]
+            "#
+            );
+            let response = import_init_config_content(home.path(), &content, true)
+                .await
+                .unwrap_err()
+                .into_response();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error_id"], "init_config.invalid");
+            let reason = body["args"]["reason"].as_str().unwrap();
+            assert!(reason.starts_with(&format!("{section}[0]:")), "{reason}");
+            assert!(reason.contains("GeoIP") && reason.contains("attribute_key"), "{reason}");
+        }
+        assert!(!home.path().join(INIT_FILE_NAME).exists());
+    }
+
+    #[tokio::test]
     async fn gateway_import_conflict_preserves_http_error_and_rule_location() {
         let home = tempfile::tempdir().unwrap();
         let first = gateway_rule_content("first", "host", "");
