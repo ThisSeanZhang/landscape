@@ -178,6 +178,7 @@ pub fn attach_nat4(
     use libbpf_rs::skel::{OpenSkel, SkelBuilder};
 
     let paths = dp.backbone().paths();
+    let dpi_enabled = crate::dpi::poc_enabled();
     let builder = TcNat4V4SkelBuilder::default();
     let (backing, obj) = OwnedOpenObject::new();
     let mut open = bpf_ctx!(builder.open(obj), "open tc_nat4_v4 skeleton")?;
@@ -190,7 +191,7 @@ pub fn attach_nat4(
         rodata.land_nat_udp_range_end = config.udp_range.end;
         rodata.land_nat_tcp_range_start = config.tcp_range.start;
         rodata.land_nat_tcp_range_end = config.tcp_range.end;
-        rodata.dpi_enabled = crate::dpi::poc_enabled();
+        rodata.dpi_enabled = dpi_enabled;
     }
 
     pin_and_reuse_map(
@@ -276,6 +277,7 @@ pub fn attach_nat4(
         xdp_rodata.current_ifindex = ifindex;
         xdp_rodata.current_l3_offset = if has_eth_header { 14 } else { 0 };
         xdp_rodata.land_nat_external_addr = wan_ro_addr4(wan_addr);
+        xdp_rodata.dpi_enabled = dpi_enabled;
     }
 
     let xdp_skel = bpf_ctx!(xdp_open.load(), "load xdp_nat4_v4 skeleton")?;

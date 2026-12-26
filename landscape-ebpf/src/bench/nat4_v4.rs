@@ -32,6 +32,9 @@ const CT_ACTIVE: u64 = 20;
 const TCP_BOTH_SYN: u64 = 0b11;
 const STATE_SHIFT: u64 = 56;
 const STATE_ACTIVE: u64 = 1;
+const NAPT_GRESS_LAN: u8 = 1;
+const DPI_CT_PKT_SHIFT: u32 = 33;
+const DPI_CT_DONE: u64 = 7;
 const NAPT_FROM_WAN_TCP_BASE: u32 = 65536;
 
 const MAC_SRC: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
@@ -112,6 +115,7 @@ fn report(name: &str, (min, med): (u128, u128), base: (u128, u128)) {
 #[test]
 #[ignore = "bench"]
 fn nat4_v4_steady_state_cost() {
+    let dpi_enabled = crate::dpi::poc_enabled();
     let builder = BenchNat4V4SkelBuilder::default();
     let mut open_object = MaybeUninit::uninit();
     let mut open = builder.open(&mut open_object).expect("open bench_nat4_v4");
@@ -119,6 +123,7 @@ fn nat4_v4_steady_state_cost() {
         let rodata = open.maps.rodata_data.as_deref_mut().unwrap();
         rodata.current_l3_offset = 14;
         rodata.land_nat_external_addr = be32(WAN_IP);
+        rodata.dpi_enabled = dpi_enabled;
     }
     let skel = open.load().expect("load bench_nat4_v4");
 
@@ -176,6 +181,8 @@ fn nat4_v4_steady_state_cost() {
         from_wan_gen: 0,
         status: CT_ACTIVE,
         tcp_flags: TCP_BOTH_SYN,
+        gress: NAPT_GRESS_LAN,
+        dpi: super::bench_nat4_v4::types::dpi_ct_state { word: DPI_CT_DONE << DPI_CT_PKT_SHIFT },
         ..Default::default()
     };
     skel.maps
@@ -216,7 +223,7 @@ fn nat4_v4_steady_state_cost() {
         timing(p, &wan_miss_pkt)
     };
 
-    println!("--- NAT4 v4 reader baseline (kernel repeat={REPEAT}) ---");
+    println!("--- NAT4 v4 reader baseline (kernel repeat={REPEAT}, dpi_enabled={dpi_enabled}) ---");
     println!(
         "{:<18} per-run(min/med) {:>7.2}/{:>7.2} ns",
         "reader_baseline", base.0 as f64, base.1 as f64

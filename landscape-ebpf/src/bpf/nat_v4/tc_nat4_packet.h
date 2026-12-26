@@ -14,6 +14,16 @@
 #include "nat_v4/tc_nat4.h"
 #include "nat_v4/tc_nat4_rodata.h"
 
+/* Snapshot before advancing the CT. Only a successful reopen replaces
+ * it. An in-flight old packet must never reload a newer sampler word. */
+static __always_inline bool napt4_should_sample(const struct napt_ct_value *ct, __u64 snapshot,
+                                                __u8 proto, bool from_wan) {
+    if (!dpi_enabled || proto == IPV4_PROTO_ICMP || dpi_packets(snapshot) == DPI_CT_DONE)
+        return false;
+    if (dpi_from_wan(snapshot, ct->gress == NAPT_GRESS_WAN) != from_wan) return false;
+    return proto != IPV4_PROTO_TCP || !(*(volatile const __u64 *)&ct->tcp_flags & NAPT4_REOPENING);
+}
+
 static __always_inline int napt_is_icmp_error(const struct tc_nat_view *view) {
     return view->icmp_inner_l4_offset != 0;
 }
@@ -117,11 +127,12 @@ static __always_inline int napt_lan_state(struct __sk_buff *skb, const struct tc
     }
 
     if (!icmp_error && !non_initial) {
-        if (napt_ct_advance(view, NAPT_GRESS_LAN, ct) != TC_ACT_OK) return TC_ACT_SHOT;
+        __u64 snapshot = dpi_enabled ? dpi_snapshot(&ct->dpi) : 0;
+        if (napt_ct_advance_sample(proto, view->tcp_phase, NAPT_GRESS_LAN, ct, &snapshot) !=
+            TC_ACT_OK)
+            return TC_ACT_SHOT;
         napt_metric_accumulate(skb, NAPT_GRESS_LAN, ct);
-        /* DPI: sample the originator direction only (LAN-created CT). */
-        if (dpi_enabled && proto != IPV4_PROTO_ICMP && ct->gress == NAPT_GRESS_LAN &&
-            dpi_ct_sampling(&ct->dpi)) {
+        if (napt4_should_sample(ct, snapshot, proto, false)) {
             struct dpi_tuple4 tuple = {
                 .internal_addr = src_addr,
                 .remote_addr = dst_addr,
@@ -129,7 +140,7 @@ static __always_inline int napt_lan_state(struct __sk_buff *skb, const struct tc
                 .remote_port = remote_port,
             };
             dpi_sample_tc4(skb, view->l3_offset, view->l4_offset, proto, &tuple, DPI_DIR_FROM_LAN,
-                           &ct->dpi, ct->create_time, ct->ifindex);
+                           &ct->dpi, snapshot, ct->create_time, ct->ifindex);
         }
     }
 
@@ -185,11 +196,12 @@ static __always_inline int napt_wan_state(struct __sk_buff *skb, const struct tc
     }
 
     if (!icmp_error && !non_initial) {
-        if (napt_ct_advance(view, NAPT_GRESS_WAN, ct) != TC_ACT_OK) return TC_ACT_SHOT;
+        __u64 snapshot = dpi_enabled ? dpi_snapshot(&ct->dpi) : 0;
+        if (napt_ct_advance_sample(proto, view->tcp_phase, NAPT_GRESS_WAN, ct, &snapshot) !=
+            TC_ACT_OK)
+            return TC_ACT_SHOT;
         napt_metric_accumulate(skb, NAPT_GRESS_WAN, ct);
-        /* DPI: inbound connection (WAN-created CT), originator is remote. */
-        if (dpi_enabled && proto != IPV4_PROTO_ICMP && ct->gress == NAPT_GRESS_WAN &&
-            dpi_ct_sampling(&ct->dpi)) {
+        if (napt4_should_sample(ct, snapshot, proto, true)) {
             struct dpi_tuple4 tuple = {
                 .internal_addr = target_addr,
                 .remote_addr = src_addr,
@@ -197,7 +209,7 @@ static __always_inline int napt_wan_state(struct __sk_buff *skb, const struct tc
                 .remote_port = remote_port,
             };
             dpi_sample_tc4(skb, view->l3_offset, view->l4_offset, proto, &tuple, DPI_DIR_FROM_WAN,
-                           &ct->dpi, ct->create_time, ct->ifindex);
+                           &ct->dpi, snapshot, ct->create_time, ct->ifindex);
         }
     }
 
