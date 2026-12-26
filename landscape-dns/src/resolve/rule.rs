@@ -249,7 +249,7 @@ impl DNSResolveRuntime {
             if matches!(err, hickory_resolver::net::NetError::Timeout) {
                 return DnsServiceError::Timeout;
             }
-            tracing::error!(flow_id = self.flow_id, rule_id = %self.rule_id, domain = %domain.raw(), %err, "DNS resolution failed");
+            self.resolver.log_failure(self.flow_id, self.rule_id, domain.raw(), &err);
             DnsServiceError::Internal
         })
     }
