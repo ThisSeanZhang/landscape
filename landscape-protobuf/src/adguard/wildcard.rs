@@ -14,6 +14,10 @@ use super::{DomainMatchType, GeoSiteFileConfig, MAX_DOMAIN_LEN, is_valid_dns_dom
 /// total. Counting first avoids the memory needed to try far larger sets.
 const MAX_WILDCARDS: usize = 10_000;
 
+const HOSTNAME_CHARS: &str = "[a-z0-9_.-]*";
+/// Also matches a `*`, to compare a pattern with another pattern.
+const PATTERN_CHARS: &str = "[a-z0-9_.*-]*";
+
 #[derive(Debug, Default)]
 pub(super) struct WildcardSet(BTreeSet<Wildcard>);
 
@@ -24,6 +28,33 @@ pub(super) struct Wildcard {
     full: bool,
 }
 
+/// Active `@@` rules with `*`.
+#[derive(Debug, Default)]
+pub(super) struct WildcardExceptions {
+    pub(super) rules: Vec<Wildcard>,
+    covering: RegexSet,
+}
+
+impl WildcardExceptions {
+    pub(super) fn new(wildcards: WildcardSet) -> Result<Self, String> {
+        let rules = wildcards.into_compilable()?;
+        let covering = RegexSet::new(rules.iter().map(|rule| rule.to_regex(PATTERN_CHARS)))
+            .map_err(|error| error.to_string())?;
+        Ok(Self { rules, covering })
+    }
+
+    /// Whether one exception allows every name that the blocking rule for
+    /// `pattern`, a domain or a wildcard, can match.
+    pub(super) fn cover(&self, full: bool, pattern: &str) -> bool {
+        !self.rules.is_empty()
+            && self.covering.matches(pattern).iter().any(|index| {
+                let exception = &self.rules[index];
+                // Only a leading `*` lets an anchored exception reach subdomains.
+                full || !exception.full || exception.pattern.starts_with('*')
+            })
+    }
+}
+
 impl WildcardSet {
     pub(super) fn insert(&mut self, full: bool, pattern: &str) {
         self.0.insert(Wildcard { pattern: pattern.to_string(), full });
@@ -31,6 +62,10 @@ impl WildcardSet {
 
     pub(super) fn contains(&self, full: bool, pattern: &str) -> bool {
         !self.0.is_empty() && self.0.contains(&Wildcard { pattern: pattern.to_string(), full })
+    }
+
+    pub(super) fn append(&mut self, mut other: WildcardSet) {
+        self.0.append(&mut other.0);
     }
 
     pub(super) fn remove_all(&mut self, excluded: &WildcardSet) {
@@ -43,7 +78,7 @@ impl WildcardSet {
         if count > MAX_WILDCARDS {
             return Err(format!("{count} wildcards exceed the limit of {MAX_WILDCARDS}"));
         }
-        RegexSet::new(self.0.iter().map(Wildcard::to_regex))
+        RegexSet::new(self.0.iter().map(|wildcard| wildcard.to_regex(HOSTNAME_CHARS)))
             .map_err(|error| format!("{count} wildcards do not compile: {error}"))?;
         Ok(self.0.into_iter().collect())
     }
@@ -96,7 +131,7 @@ impl Wildcard {
         domain.ends_with(suffix) || suffix.strip_prefix(b".") == Some(domain)
     }
 
-    fn to_regex(&self) -> String {
+    fn to_regex(&self, any_chars: &str) -> String {
         let (start, pattern) = if self.full {
             ("^", self.pattern.as_str())
         } else {
@@ -105,14 +140,14 @@ impl Wildcard {
                 None => ("(^|\\.)", self.pattern.as_str()),
             }
         };
-        let body = pattern.replace('.', "\\.").replace('*', "[a-z0-9_.-]*");
+        let body = pattern.replace('.', "\\.").replace('*', any_chars);
         format!("{start}{body}$")
     }
 
     pub(super) fn to_config(&self) -> GeoSiteFileConfig {
         GeoSiteFileConfig {
             match_type: DomainMatchType::Regex,
-            value: self.to_regex(),
+            value: self.to_regex(HOSTNAME_CHARS),
             attributes: HashSet::new(),
         }
     }

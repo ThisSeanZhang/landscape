@@ -188,15 +188,13 @@ impl RuleSet {
         self.pages.iter().flat_map(|page| page_keys(page).map(|(_, key)| key))
     }
 
-    /// Return a new set retaining entries not present in `excluded`, in insertion order.
-    pub(super) fn without(&self, excluded: &RuleSet) -> RuleSet {
-        let mut filtered = RuleSet::default();
-        for key in self.iter() {
+    /// Insert the entries of `other` not present in `excluded`, in insertion order.
+    pub(super) fn extend_without(&mut self, other: &RuleSet, excluded: &RuleSet) {
+        for key in other.iter() {
             if !excluded.contains(key.full, key.domain) {
-                filtered.insert(key.full, key.domain);
+                self.insert(key.full, key.domain);
             }
         }
-        filtered
     }
 
     /// The insertion log doubles as the queue for multi-domain hosts lines.
@@ -249,7 +247,7 @@ impl RuleSet {
             rules.push(Key::read(&page[offset % PAGE_SIZE..]).into_exception_config());
         }
         if has_rules {
-            let exceptions = &negative_rules.wildcard_exceptions;
+            let exceptions = &negative_rules.wildcard_exceptions.rules;
             rules.extend(exceptions.iter().map(Wildcard::to_exception_config));
         }
         Ok(rules)

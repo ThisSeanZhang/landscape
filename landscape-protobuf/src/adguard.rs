@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     io::{BufRead, Cursor},
     net::Ipv4Addr,
 };
@@ -10,7 +11,7 @@ mod set;
 mod wildcard;
 
 use set::RuleSet;
-use wildcard::{Wildcard, WildcardSet, is_valid_wildcard, parent_domain};
+use wildcard::{Wildcard, WildcardExceptions, WildcardSet, is_valid_wildcard, parent_domain};
 
 const MAX_DOMAIN_LEN: usize = 253;
 
@@ -19,11 +20,11 @@ const MAX_DOMAIN_LEN: usize = 253;
 pub struct AdguardNegativeRules {
     /// Active `@@` rules, deduplicated in first-seen order.
     exceptions: RuleSet,
-    /// Blocking rules turned off by `$badfilter`.
-    disabled: RuleSet,
-    /// Active `@@` rules with `*`.
-    wildcard_exceptions: Vec<Wildcard>,
-    disabled_wildcards: WildcardSet,
+    wildcard_exceptions: WildcardExceptions,
+    /// Blocking rules turned off by `$badfilter`, which only applies to rules
+    /// that agree on `$important`. The second set holds those that have it.
+    disabled: [RuleSet; 2],
+    disabled_wildcards: [WildcardSet; 2],
 }
 
 fn modifier_name(modifier: &str) -> Option<&str> {
@@ -58,6 +59,10 @@ fn modifiers_are_dns_safe(modifiers: &str, allow_badfilter: bool) -> bool {
     })
 }
 
+fn is_important(modifiers: Option<&str>) -> bool {
+    modifiers.is_some_and(|m| m.split(',').any(|part| modifier_name(part) == Some("important")))
+}
+
 fn hosts_domains(line: &str) -> Option<&str> {
     if !line.starts_with(['0', '1', ':']) {
         return None;
@@ -69,28 +74,30 @@ fn hosts_domains(line: &str) -> Option<&str> {
     Some(rest.split_once('#').map_or(rest, |(before, _)| before))
 }
 
-/// `anchored` tells whether the rule started with `||` or `|`.
-fn parse_domain_and_modifiers(line: &str, anchored: bool) -> Option<(&str, Option<&str>)> {
-    let domain_end = line.find(['^', '$']).unwrap_or(line.len());
-    let domain = &line[..domain_end];
+/// `anchored` tells whether the rule started with `||` or `|`. A final `|`
+/// without `^` only counts for exceptions, where it cannot block too much.
+fn parse_domain_and_modifiers(
+    line: &str,
+    anchored: bool,
+    exception: bool,
+) -> Option<(&str, Option<&str>)> {
+    let domain_end = line.find(['^', '$', '|']).unwrap_or(line.len());
+    let (domain, rest) = line.split_at(domain_end);
+    let after_end = match rest.strip_prefix('^') {
+        // A hostname always ends at `^`, so an end anchor adds nothing.
+        Some(rest) => Some(rest.strip_prefix('|').unwrap_or(rest)),
+        None if exception => rest.strip_prefix('|'),
+        None => None,
+    };
 
-    // Without `^` or a final `*`, the text after a `*` may belong to a path.
-    let covers_hostname =
-        anchored && (line[domain_end..].starts_with('^') || domain.ends_with('*'));
+    // Without an end or a final `*`, the text after a `*` may belong to a path.
+    let covers_hostname = anchored && (after_end.is_some() || domain.ends_with('*'));
     if !is_valid_dns_domain(domain) && !is_valid_wildcard(domain, covers_hostname) {
         return None;
     }
 
-    let modifiers = if domain_end < line.len() && line.as_bytes()[domain_end] == b'^' {
-        let after_caret = &line[domain_end + 1..];
-        // A hostname always ends at `^`, so an end anchor adds nothing.
-        let after_caret = after_caret.strip_prefix('|').unwrap_or(after_caret);
-        if after_caret.is_empty() { None } else { Some(after_caret.strip_prefix('$')?) }
-    } else if domain_end < line.len() && line.as_bytes()[domain_end] == b'$' {
-        Some(&line[domain_end + 1..])
-    } else {
-        None
-    };
+    let rest = after_end.unwrap_or(rest);
+    let modifiers = if rest.is_empty() { None } else { Some(rest.strip_prefix('$')?) };
 
     if modifiers == Some("") {
         return None;
@@ -113,10 +120,16 @@ fn parse_bare_domain_rule(line: &str) -> Option<(&str, Option<&str>)> {
     (is_valid_dns_domain(domain) || is_valid_wildcard(domain, false)).then_some((domain, modifiers))
 }
 
+struct HostnameRule<'a> {
+    full: bool,
+    pattern: Cow<'a, str>,
+    important: bool,
+}
+
 /// Parse a negative rule that covers whole hostnames. Rules narrowed by a path
 /// or by a request-context modifier have no DNS equivalent and yield `None`.
 /// Input lines are already ASCII-lowercased.
-fn parse_adguard_hostname_rule(line: &str) -> Option<(bool, &str)> {
+fn parse_adguard_hostname_rule(line: &str, exception: bool) -> Option<HostnameRule<'_>> {
     let (full, anchored, line) = if let Some(rest) = line.strip_prefix("||") {
         (false, true, rest)
     } else if let Some(rest) = line.strip_prefix('|') {
@@ -125,8 +138,17 @@ fn parse_adguard_hostname_rule(line: &str) -> Option<(bool, &str)> {
     } else {
         (false, false, line)
     };
-    let (domain, modifiers) = parse_domain_and_modifiers(line, anchored)?;
-    modifiers.is_none_or(|m| modifiers_are_dns_safe(m, true)).then_some((full, domain))
+    let (domain, modifiers) = parse_domain_and_modifiers(line, anchored, exception)?;
+    if !modifiers.is_none_or(|m| modifiers_are_dns_safe(m, true)) {
+        return None;
+    }
+    let pattern = if exception && !anchored && domain.contains('*') && !domain.starts_with('*') {
+        // Without an anchor the match may start inside a label.
+        format!("*{domain}").into()
+    } else {
+        domain.into()
+    };
+    Some(HostnameRule { full, pattern, important: is_important(modifiers) })
 }
 
 fn is_valid_dns_domain(domain: &str) -> bool {
@@ -181,13 +203,14 @@ fn read_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> Result<bool, GeoE
 /// Conversion rules:
 /// - `||domain^` -> Domain match (subdomain-aware)
 /// - `||domain^$important` -> Domain match
+/// - `|domain^` -> Full exact match
 /// - resource/request-context/rewrite modifiers -> skipped
 /// - `0.0.0.0 domain` / `127.0.0.1 domain` / `:: domain` / `::1 domain` -> Full exact match
 /// - Bare domain lines (e.g. "example.com") -> Domain match
 /// - `*` in any of these except hosts lines -> Regex match
 /// - `@@...` -> removes the rules it fully covers; an exception for part of a
 ///   kept rule is emitted with [`landscape_common::domain::geo::GEO_SITE_EXCEPTION_ATTRIBUTE`]
-/// - `$badfilter` -> removes the rule it repeats
+/// - `$badfilter` -> removes the rule it repeats, `$important` included
 /// - Rules with paths -> skipped
 /// - Cosmetic/regex rules -> skipped
 /// - Comments (`!`/`#`) and rules shorter than 4 chars -> skipped
@@ -225,12 +248,13 @@ where
     F: Fn() -> bool,
 {
     let mut line_bytes = Vec::new();
-    let mut raw_exceptions = RuleSet::default();
-    let mut disabled_exceptions = RuleSet::default();
-    let mut disabled = RuleSet::default();
-    let mut wildcard_exceptions = WildcardSet::default();
-    let mut disabled_wildcard_exceptions = WildcardSet::default();
-    let mut disabled_wildcards = WildcardSet::default();
+    // Without and with `$important`.
+    let mut raw_exceptions = <[RuleSet; 2]>::default();
+    let mut disabled_exceptions = <[RuleSet; 2]>::default();
+    let mut disabled = <[RuleSet; 2]>::default();
+    let mut raw_wildcard_exceptions = <[WildcardSet; 2]>::default();
+    let mut disabled_wildcard_exceptions = <[WildcardSet; 2]>::default();
+    let mut disabled_wildcards = <[WildcardSet; 2]>::default();
     loop {
         check_cancelled(&should_stop)?;
         if !read_line(&mut reader, &mut line_bytes)? {
@@ -254,38 +278,46 @@ where
         if !exception && !badfilter {
             continue;
         }
-        let Some((full, domain)) = parse_adguard_hostname_rule(pattern) else {
+        let Some(rule) = parse_adguard_hostname_rule(pattern, exception) else {
             continue;
         };
-        if domain.contains('*') {
-            match (exception, badfilter) {
-                (true, true) => disabled_wildcard_exceptions.insert(full, domain),
-                (true, false) => wildcard_exceptions.insert(full, domain),
-                (false, _) => disabled_wildcards.insert(full, domain),
-            }
+        let important = usize::from(rule.important);
+        if rule.pattern.contains('*') {
+            let wildcards = match (exception, badfilter) {
+                (true, true) => &mut disabled_wildcard_exceptions,
+                (true, false) => &mut raw_wildcard_exceptions,
+                (false, _) => &mut disabled_wildcards,
+            };
+            wildcards[important].insert(rule.full, &rule.pattern);
             continue;
         }
-        match (exception, badfilter) {
-            (true, true) => disabled_exceptions.insert(full, domain.as_bytes()),
-            (true, false) => raw_exceptions.insert(full, domain.as_bytes()),
-            (false, _) => disabled.insert(full, domain.as_bytes()),
-        }
+        let rules = match (exception, badfilter) {
+            (true, true) => &mut disabled_exceptions,
+            (true, false) => &mut raw_exceptions,
+            (false, _) => &mut disabled,
+        };
+        rules[important].insert(rule.full, rule.pattern.as_bytes());
     }
-    let exceptions = if disabled_exceptions.is_empty() {
-        raw_exceptions
-    } else {
-        raw_exceptions.without(&disabled_exceptions)
-    };
-    wildcard_exceptions.remove_all(&disabled_wildcard_exceptions);
-    let wildcard_exceptions = wildcard_exceptions.into_compilable().map_err(|reason| {
+    let mut exceptions = RuleSet::default();
+    for (raw, disabled) in raw_exceptions.iter().zip(&disabled_exceptions) {
+        exceptions.extend_without(raw, disabled);
+    }
+    let mut wildcard_exceptions = WildcardSet::default();
+    for (mut raw, disabled) in
+        raw_wildcard_exceptions.into_iter().zip(&disabled_wildcard_exceptions)
+    {
+        raw.remove_all(disabled);
+        wildcard_exceptions.append(raw);
+    }
+    let wildcard_exceptions = WildcardExceptions::new(wildcard_exceptions).map_err(|reason| {
         GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
             "adguard exceptions rejected: {reason}"
         )))
     })?;
     Ok(AdguardNegativeRules {
         exceptions,
-        disabled,
         wildcard_exceptions,
+        disabled,
         disabled_wildcards,
     })
 }
@@ -347,12 +379,14 @@ impl<R: BufRead, F: Fn() -> bool> AdguardRuleStream<R, F> {
         let line = String::from_utf8_lossy(&self.line_bytes);
         let negative_rules = &self.negative_rules;
         let seen = &mut self.seen;
-        let mut consider = |full: bool, domain: &str| {
+        let mut consider = |full: bool, domain: &str, important: bool| {
             let bytes = domain.as_bytes();
             let fully_excepted = !negative_rules.exceptions.is_empty()
                 && ((full && negative_rules.exceptions.contains(true, bytes))
-                    || negative_rules.exceptions.covers_domain(bytes));
-            if !negative_rules.disabled.contains(full, bytes) && !fully_excepted {
+                    || negative_rules.exceptions.covers_domain(bytes))
+                || negative_rules.wildcard_exceptions.cover(full, domain);
+            let disabled = &negative_rules.disabled[usize::from(important)];
+            if !disabled.contains(full, bytes) && !fully_excepted {
                 seen.insert(full, bytes);
             }
         };
@@ -361,18 +395,22 @@ impl<R: BufRead, F: Fn() -> bool> AdguardRuleStream<R, F> {
                 for domain in domains.split_ascii_whitespace() {
                     check_cancelled(&self.should_stop)?;
                     if is_valid_dns_domain(domain) {
-                        consider(true, domain);
+                        consider(true, domain, false);
                     }
                 }
             }
-            Some(Candidates::Domain(pattern)) if pattern.contains('*') => {
-                if !negative_rules.disabled_wildcards.contains(false, pattern)
+            Some(Candidates::Domain { full, pattern, important }) if pattern.contains('*') => {
+                if !negative_rules.disabled_wildcards[usize::from(important)]
+                    .contains(full, pattern)
                     && !negative_rules.exceptions.covers_domain(parent_domain(pattern).as_bytes())
+                    && !negative_rules.wildcard_exceptions.cover(full, pattern)
                 {
-                    self.wildcards.insert(false, pattern);
+                    self.wildcards.insert(full, pattern);
                 }
             }
-            Some(Candidates::Domain(domain)) => consider(false, domain),
+            Some(Candidates::Domain { full, pattern, important }) => {
+                consider(full, pattern, important)
+            }
             None => {}
         }
         Ok(true)
@@ -390,7 +428,8 @@ impl<R: BufRead, F: Fn() -> bool> AdguardRuleStream<R, F> {
         if self.seen.is_empty() && self.compiled_wildcards.is_empty() {
             return Ok(None);
         }
-        let exception = self.negative_rules.wildcard_exceptions.get(self.wildcard_exception_offset);
+        let exception =
+            self.negative_rules.wildcard_exceptions.rules.get(self.wildcard_exception_offset);
         self.wildcard_exception_offset += 1;
         Ok(exception.map(Wildcard::to_exception_config))
     }
@@ -410,7 +449,7 @@ impl<R: BufRead, F: Fn() -> bool> AdguardRuleStream<R, F> {
             }
             if !self.read_candidates()? {
                 self.eof = true;
-                self.negative_rules.disabled = RuleSet::default();
+                self.negative_rules.disabled = Default::default();
                 self.compiled_wildcards =
                     std::mem::take(&mut self.wildcards).into_compilable_or_skip();
             }
@@ -440,7 +479,7 @@ fn preprocess_adguard_line(line: &str) -> Option<&str> {
 }
 
 enum Candidates<'a> {
-    Domain(&'a str),
+    Domain { full: bool, pattern: &'a str, important: bool },
     Hosts(&'a str),
 }
 
@@ -457,10 +496,16 @@ fn parse_candidates(line: &str) -> Option<Candidates<'_>> {
 
     // Rules for one exact URL (`|https://host|`) fit neither form: a DNS rule
     // would block every path on the host.
-    let (domain, modifiers) = if let Some(rest) = line.strip_prefix("||") {
-        parse_domain_and_modifiers(rest, true)?
+    let (full, (pattern, modifiers)) = if let Some(rest) = line.strip_prefix("||") {
+        (false, parse_domain_and_modifiers(rest, true, false)?)
+    } else if let Some(rest) = line.strip_prefix('|') {
+        // Without `^` this is a prefix, not a whole hostname.
+        if !rest.contains('^') {
+            return None;
+        }
+        (true, parse_domain_and_modifiers(rest, true, false)?)
     } else {
-        parse_bare_domain_rule(line)?
+        (false, parse_bare_domain_rule(line)?)
     };
     if let Some(modifiers) = modifiers
         && (!modifiers_are_dns_safe(modifiers, false)
@@ -468,7 +513,7 @@ fn parse_candidates(line: &str) -> Option<Candidates<'_>> {
     {
         return None;
     }
-    Some(Candidates::Domain(domain))
+    Some(Candidates::Domain { full, pattern, important: is_important(modifiers) })
 }
 
 #[cfg(test)]
@@ -579,8 +624,8 @@ mod tests {
                       seven.test$third-party,~bAdFiLtEr\n\
                       seven.test\n";
         let negatives = parse_adguard_negative_rules(Cursor::new(input), || false).unwrap();
-        assert_eq!(negatives.disabled.len(), 1);
-        assert!(negatives.disabled.contains(false, b"four.test"));
+        assert_eq!(negatives.disabled[0].len(), 1);
+        assert!(negatives.disabled[0].contains(false, b"four.test"));
         let actual: Vec<_> =
             parse_adguard_rules(input).into_iter().map(|rule| rule.value).collect();
         assert_eq!(actual, ["one.test", "five.test", "six.test", "seven.test"]);
@@ -1065,12 +1110,77 @@ sub.valid-example.com
             ("||ads*.x.com^\n@@||x.com^", vec![], vec![]),
             ("||ads*.x.com^\n||ads*.x.com^$badfilter", vec![], vec![]),
             ("||x.com^\n@@||a*.x.com^\n@@||a*.x.com^$badfilter", vec!["Domain:x.com"], vec![]),
+            // A wildcard exception for whole rules, plain or not.
+            ("||ads*.x.com^\n@@||ads*.x.com^", vec![], vec![]),
+            ("||ads1*.x.com^\n|ads2.x.com^\n||a.ads3.x.com^\n@@||ads*.x.com^", vec![], vec![]),
+            // Anchored, it leaves the subdomains blocked unless it starts with `*`.
+            (
+                "|ads*.x.com^\n||ads*.x.com^\n||ads1.x.com^\n0.0.0.0 ads1.x.com\n@@|ads*.x.com^",
+                vec!["Domain:ads1.x.com", r"Regex:(^|\.)ads[a-z0-9_.-]*\.x\.com$"],
+                vec![r"Regex:^ads[a-z0-9_.-]*\.x\.com$"],
+            ),
+            ("||ads*.x.com^\n||ads1.x.com^\n@@|*.x.com^", vec![], vec![]),
+            // A narrower exception does not cover the rule.
+            (
+                "||ads*.x.com^\n@@||ads-*.x.com^",
+                vec![r"Regex:(^|\.)ads[a-z0-9_.-]*\.x\.com$"],
+                vec![r"Regex:(^|\.)ads-[a-z0-9_.-]*\.x\.com$"],
+            ),
+            // Without `||` it also applies inside a label.
+            (
+                "||x.com^\n@@ads*.x.com^",
+                vec!["Domain:x.com"],
+                vec![r"Regex:ads[a-z0-9_.-]*\.x\.com$"],
+            ),
+            // An end anchor without `^`.
+            (
+                "||x.com^\n@@||ok*.x.com|\n@@||ok.x.com|$important\n@@||path.x.com|/a",
+                vec!["Domain:x.com"],
+                vec!["Domain:ok.x.com", r"Regex:(^|\.)ok[a-z0-9_.-]*\.x\.com$"],
+            ),
             // Nothing to except from.
             ("@@||ads*.x.com^", vec![], vec![]),
         ] {
             let (actual_blocks, actual_exceptions) = parse(input);
             assert_eq!(actual_blocks, blocks, "{input}");
             assert_eq!(actual_exceptions, exceptions, "{input}");
+        }
+    }
+
+    #[test]
+    fn single_anchor_blocks_only_the_exact_hostname() {
+        let (blocks, exceptions) = parse(
+            "|a.example.com^|\n|b.example.com^$important\n|c.blue.*.com^|\n\
+             |off.example.com^\n|off.example.com^$badfilter\n\
+             |piwik.\n|d.example.com\n|e.example.com|\n|f*.example.com\n\
+             |https://g.example.com^\n|h.example.com/ads^\n|i.example.com^$image",
+        );
+        assert_eq!(
+            blocks,
+            [r"Full:a.example.com", r"Full:b.example.com", r"Regex:^c\.blue\.[a-z0-9_.-]*\.com$",]
+        );
+        assert!(exceptions.is_empty());
+    }
+
+    #[test]
+    fn badfilter_only_disables_rules_with_the_same_importance() {
+        for (rule, block, exception) in [
+            ("ads*.x.com^", r"Regex:(^|\.)ads[a-z0-9_.-]*\.x\.com$", "||x.com^"),
+            ("ads.x.com^", "Domain:ads.x.com", "||x.com^"),
+        ] {
+            for (modifiers, badfilter, disabled) in [
+                ("", "$badfilter", true),
+                ("$important", "$badfilter", false),
+                ("", "$important,badfilter", false),
+                ("$important", "$badfilter,important", true),
+            ] {
+                let input = format!("||{rule}{modifiers}\n||{rule}{badfilter}");
+                assert_eq!(parse(&input).0.is_empty(), disabled, "{input}");
+
+                let input = format!("{exception}\n@@||{rule}{modifiers}\n@@||{rule}{badfilter}");
+                let expected = if disabled { vec![] } else { vec![block] };
+                assert_eq!(parse(&input).1, expected, "{input}");
+            }
         }
     }
 
