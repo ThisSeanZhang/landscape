@@ -23,6 +23,10 @@ pub enum AuthError {
     #[api_error(id = "auth.invalid_credentials", status = 401)]
     InvalidUsernameOrPassword,
 
+    #[error("User account is disabled")]
+    #[api_error(id = "auth.user_disabled", status = 401)]
+    UserDisabled,
+
     #[error("Too many login attempts, please try again later")]
     #[api_error(id = "auth.too_many_attempts", status = 429)]
     TooManyAttempts,
@@ -34,6 +38,14 @@ pub enum AuthError {
     #[error("Password hashing failed")]
     #[api_error(id = "auth.password_hash_failed", status = 500)]
     PasswordHashFailed,
+
+    #[error("Authentication service temporarily unavailable")]
+    #[api_error(id = "auth.service_unavailable", status = 503)]
+    ServiceUnavailable,
+
+    #[error("Initial administrator setup is not available")]
+    #[api_error(id = "auth.init_not_available", status = 404)]
+    InitNotAvailable,
 
     #[error("Invalid username")]
     #[api_error(id = "auth.invalid_username", status = 400)]
@@ -51,6 +63,18 @@ pub enum AuthError {
 #[derive(Debug, thiserror::Error, LdApiError)]
 #[api_error(crate_path = "crate")]
 pub enum PasswordChangeError {
+    #[error("Sign in with temporary credentials to reset a local administrator password")]
+    #[api_error(id = "auth.temporary_login_required", status = 403)]
+    TemporaryLoginRequired,
+
+    #[error("The temporary password is incorrect")]
+    #[api_error(id = "auth.temporary_password_incorrect", status = 400)]
+    TemporaryPasswordIncorrect,
+
+    #[error("The selected local administrator is no longer available")]
+    #[api_error(id = "auth.reset_target_unavailable", status = 409)]
+    ResetTargetUnavailable,
+
     #[error("Administrator password is managed by the startup arguments or environment")]
     #[api_error(id = "auth.password_managed_externally", status = 409)]
     ManagedExternally,

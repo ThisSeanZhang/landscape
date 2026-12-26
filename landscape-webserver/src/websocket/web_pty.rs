@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use axum::{
-    Router,
+    Extension, Router,
     extract::{
         Query, WebSocketUpgrade,
         ws::{Message, WebSocket},
@@ -20,6 +20,7 @@ use landscape_common::{
 use tokio::{sync::broadcast, time::timeout};
 
 use crate::LandscapeApp;
+use crate::auth::WsAuthSession;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -28,6 +29,7 @@ pub async fn get_web_pty_socks_paths() -> Router<LandscapeApp> {
 }
 
 async fn create_pty(
+    Extension(auth): Extension<WsAuthSession>,
     Query(param): Query<serde_json::Value>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
@@ -54,7 +56,7 @@ async fn create_pty(
         }
     };
     ws.on_upgrade(move |socket| async move {
-        spawn_pty_socket(socket, session, channel);
+        spawn_pty_socket(socket, session, channel, auth);
     })
 }
 
@@ -62,11 +64,12 @@ pub(crate) fn spawn_pty_socket(
     socket: WebSocket,
     session: LandscapePtySession,
     channel: SessionChannel,
+    auth: WsAuthSession,
 ) {
     let (outgoing, incoming) = socket.split();
     spawn_task(
         task_label::task::WS_PTY_SESSION,
-        handle_socket(outgoing, incoming, session, channel, WRITE_TIMEOUT),
+        handle_socket(outgoing, incoming, session, channel, WRITE_TIMEOUT, auth.revoked()),
     );
 }
 
@@ -76,6 +79,7 @@ async fn handle_socket(
     session: LandscapePtySession,
     channel: SessionChannel,
     write_timeout: Duration,
+    revoked: impl Future<Output = ()>,
 ) {
     let SessionChannel { mut out_events, input_events } = channel;
     let input = async {
@@ -126,6 +130,10 @@ async fn handle_socket(
         }
     };
     let sent_exit = tokio::select! {
+        _ = revoked => {
+            session.cancel.cancel();
+            false
+        }
         _ = input => false,
         sent_exit = output => {
             // Closing a blocked sink would retry the same flush for another timeout.
@@ -204,7 +212,14 @@ mod tests {
 
         let (outgoing, mut client) = mpsc::channel(1);
         let (mut peer, incoming) = mpsc::channel(1);
-        let handler = handle_socket(outgoing, incoming, session, channel, WRITE_TIMEOUT);
+        let handler = handle_socket(
+            outgoing,
+            incoming,
+            session,
+            channel,
+            WRITE_TIMEOUT,
+            std::future::pending(),
+        );
         let read = async {
             assert!(matches!(client.next().await, Some(Message::Ping(_))));
             let PtyOutMessage::Data { data } = receive(&mut client).await else {
@@ -224,7 +239,14 @@ mod tests {
         let (outgoing, mut client) = mpsc::channel(0);
         let (mut peer, incoming) = mpsc::channel(1);
         peer.try_send(Ok(resize())).unwrap();
-        let handler = handle_socket(outgoing, incoming, session, channel, WRITE_TIMEOUT);
+        let handler = handle_socket(
+            outgoing,
+            incoming,
+            session,
+            channel,
+            WRITE_TIMEOUT,
+            std::future::pending(),
+        );
         tokio::pin!(handler);
         assert!(futures::poll!(&mut handler).is_pending());
         let read = async {
@@ -268,7 +290,14 @@ mod tests {
         let (outgoing, mut client) = mpsc::channel(0);
         let (mut peer, incoming) = mpsc::channel(1);
         peer.try_send(Ok(exit)).unwrap();
-        let handler = handle_socket(outgoing, incoming, session, channel, WRITE_TIMEOUT);
+        let handler = handle_socket(
+            outgoing,
+            incoming,
+            session,
+            channel,
+            WRITE_TIMEOUT,
+            std::future::pending(),
+        );
         let read = async {
             // Hold the ping until Exit has cancelled the blocked PTY writer.
             input.closed().await;
@@ -290,7 +319,14 @@ mod tests {
         input.try_send(PtyInMessage::Exit).unwrap();
         channel.input_events = input;
         let incoming = stream::iter([Ok(resize())]).chain(stream::pending());
-        let handler = handle_socket(sink::drain(), incoming, session, channel, STALL_TIMEOUT);
+        let handler = handle_socket(
+            sink::drain(),
+            incoming,
+            session,
+            channel,
+            STALL_TIMEOUT,
+            std::future::pending(),
+        );
         timeout(DEADLINE, handler).await.unwrap();
         assert!(cancel.is_cancelled());
     }
@@ -301,7 +337,14 @@ mod tests {
         let cancel = session.cancel.clone();
         // The peer has room for the ping but never acknowledges the next frame.
         let (outgoing, mut client) = mpsc::channel(1);
-        let handler = handle_socket(outgoing, stream::pending(), session, channel, STALL_TIMEOUT);
+        let handler = handle_socket(
+            outgoing,
+            stream::pending(),
+            session,
+            channel,
+            STALL_TIMEOUT,
+            std::future::pending(),
+        );
         timeout(DEADLINE, handler).await.unwrap();
         assert!(cancel.is_cancelled());
         assert!(matches!(client.try_recv(), Ok(Message::Ping(_))));
@@ -311,8 +354,61 @@ mod tests {
     #[tokio::test]
     async fn silent_peer_cannot_stall_the_closing_handshake() {
         let (session, channel) = session("/bin/echo");
-        let handler =
-            handle_socket(sink::drain(), stream::pending(), session, channel, STALL_TIMEOUT);
+        let handler = handle_socket(
+            sink::drain(),
+            stream::pending(),
+            session,
+            channel,
+            STALL_TIMEOUT,
+            std::future::pending(),
+        );
         timeout(DEADLINE, handler).await.expect("timed out waiting for the peer's Close");
+    }
+
+    #[tokio::test]
+    async fn password_change_terminates_an_established_pty() {
+        use landscape::sys_service::auth_service::{AuthService, read_initial_admin_password};
+        use landscape_common::cli::web::WebCommArgs;
+        use landscape_common::system::config::{ChangePasswordRequest, RuntimeConfig};
+        use landscape_database::provider::LandscapeDBServiceProvider;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = RuntimeConfig::new(WebCommArgs {
+            config_dir: Some(dir.path().into()),
+            ..Default::default()
+        });
+        let store = LandscapeDBServiceProvider::mem_test_db().await;
+        let auth = AuthService::bootstrap(dir.path().into(), config.auth, store).await.unwrap();
+        let initial = read_initial_admin_password(dir.path()).unwrap().unwrap();
+        let login = auth.login("root", &initial).await.unwrap();
+        let (ctx, _) = auth.verify_token(&login.token).await.unwrap();
+        let user_id = ctx.user_id;
+        let grant = WsAuthSession::new(auth.clone(), ctx);
+        let (session, channel) = session("/bin/sh");
+        let cancel = session.cancel.clone();
+        let (outgoing, mut client) = mpsc::channel(16);
+        let task = tokio::spawn(handle_socket(
+            outgoing,
+            stream::pending(),
+            session,
+            channel,
+            WRITE_TIMEOUT,
+            grant.revoked_with_interval(Duration::from_millis(20)),
+        ));
+        assert!(matches!(timeout(DEADLINE, client.next()).await.unwrap(), Some(Message::Ping(_))));
+        assert!(!cancel.is_cancelled());
+        auth.change_password(
+            user_id,
+            ChangePasswordRequest {
+                current_password: initial,
+                new_password: "ChangedPass1".into(),
+                confirm_password: "ChangedPass1".into(),
+            },
+        )
+        .await
+        .unwrap();
+        timeout(Duration::from_secs(1), task).await.expect("socket remained open").unwrap();
+        assert!(cancel.is_cancelled());
+        while client.next().await.is_some() {}
     }
 }

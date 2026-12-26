@@ -83,6 +83,7 @@ impl LandscapeConfig {
         }
         load!(auth.admin_user);
         load!(auth.admin_pass);
+        load!(auth.allow_web_init);
         load!(web);
         load!(log);
         load!(store);

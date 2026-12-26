@@ -101,7 +101,9 @@ mkdir -p /root/.landscape-router
 ./landscape-webserver
 ```
 
-預設值：設定位於 `/root/.landscape-router`，HTTPS 使用連接埠 `6443`，帳號／密碼為 `root` / `root`。
+預設設定目錄為 `/root/.landscape-router`，HTTPS 連接埠為 `6443`。首次啟動時，若未設定帳號密碼，Landscape 會為 `root` 產生隨機密碼。請以 root 身分執行 `./landscape-webserver auth info` 查看密碼，登入後立即變更。
+
+若要透過 WebUI 建立第一個管理員，請在首次啟動前將 `landscape.toml` 的 `[auth]` 區段中的 `allow_web_init` 設為 `true`，並在可信任的網路中完成初始化。
 
 Landscape 不需要預先建立任何設定檔就能直接啟動。如果你想透過 `landscape_init.toml` 進行初始化，請參閱使用說明網站上的設定指南。
 

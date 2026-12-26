@@ -5,6 +5,9 @@
 //! (a re-export seam over `dhcproto`) instead of hand-rolled parsers. Keep it
 //! that way: this module must not grow protocol logic of its own.
 
+use std::io::ErrorKind;
+use std::time::Duration;
+
 use eth::EthFram;
 use pnet::datalink::{self, NetworkInterface};
 
@@ -34,8 +37,13 @@ pub async fn create_dump(iface_name: String) -> (Sender<Vec<u8>>, Receiver<Box<E
         .unwrap_or_else(|| panic!("No such network interface: {}", iface_name));
 
     println!("interface name: {:?}", interface);
-    // Create a channel to receive on
-    let (mut tx, mut rx) = match datalink::channel(&interface, Default::default()) {
+    // Create a channel to receive on with a bounded read timeout so the capture
+    // thread can exit promptly when the WebSocket closes or is revoked while idle.
+    let channel_config = datalink::Config {
+        read_timeout: Some(Duration::from_millis(500)),
+        ..Default::default()
+    };
+    let (mut tx, mut rx) = match datalink::channel(&interface, channel_config) {
         Ok(Ethernet(tx, rx)) => (tx, rx),
         Ok(_) => panic!("packetdump: unhandled channel type"),
         Err(e) => panic!("packetdump: unable to create channel: {}", e),
@@ -51,6 +59,17 @@ pub async fn create_dump(iface_name: String) -> (Sender<Vec<u8>>, Receiver<Box<E
     let mac = interface.mac.map(|mac| mac.octets()).map(MacAddr::from);
     spawn_named_thread(short_thread_name(thread_name::prefix::DUMP_RX, &iface_name), move || {
         loop {
+            match stop_rx.try_recv() {
+                Ok(_) | Err(TryRecvError::Closed) => {
+                    println!("[dump] recevied signal to stop dump packet");
+                    break;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+            if out_tx.is_closed() {
+                stop_rx.close();
+                break;
+            }
             println!("loop 1");
             match rx.next() {
                 Ok(packet) => {
@@ -58,19 +77,17 @@ pub async fn create_dump(iface_name: String) -> (Sender<Vec<u8>>, Receiver<Box<E
                     println!("catch data: {:?}", packet);
                     let result = EthFram::new(packet, mac);
                     println!("catch data end <==");
-                    if let Err(e) = out_tx.blocking_send(Box::new(result)) {
-                        stop_rx.close(); // TODO 是否有必要
-                        panic!("packetdump: unable to receive packet: {}", e)
+                    if out_tx.blocking_send(Box::new(result)).is_err() {
+                        stop_rx.close();
+                        break;
                     }
                 }
-                Err(e) => panic!("packetdump: unable to receive packet: {}", e),
-            }
-            match stop_rx.try_recv() {
-                Ok(_) | Err(TryRecvError::Closed) => {
-                    println!("[dump] recevied signal to stop dump packet");
+                Err(e) if e.kind() == ErrorKind::TimedOut => continue,
+                Err(e) => {
+                    tracing::error!("packetdump: unable to receive packet: {e}");
+                    stop_rx.close();
                     break;
                 }
-                Err(TryRecvError::Empty) => {}
             }
         }
     })

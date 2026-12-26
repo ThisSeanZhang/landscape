@@ -94,6 +94,14 @@ impl LandscapeConfig {
             })
         }
 
+        if let Some(user) = &self.auth.admin_user
+            && crate::system::auth::password::validate_username(user).is_err()
+        {
+            return Err(crate::domain::init::InitConfigError::Invalid {
+                reason: "config.auth.admin_user: invalid username".to_string(),
+            });
+        }
+
         check("metric.connect", &self.metric.connect)?;
         check("metric.dns", &self.metric.dns)?;
         check("self_monitor", &self.self_monitor)?;
@@ -125,7 +133,6 @@ pub struct RuntimeConfig {
     pub home_path: PathBuf,
     pub file_config: LandscapeConfig,
     pub auth: AuthRuntimeConfig,
-    pub admin_password_overridden: bool,
     pub log: LogRuntimeConfig,
     pub web: WebRuntimeConfig,
     pub store: StoreRuntimeConfig,
@@ -151,13 +158,27 @@ impl RuntimeConfig {
             std::net::IpAddr::V4(addr) => format!("{}:{}", addr, self.web.https_port),
             std::net::IpAddr::V6(addr) => format!("[{}]:{}", addr, self.web.https_port),
         };
+        let auth_summary = if self.auth.admin_pass_overridden {
+            if self.auth.admin_user_overridden {
+                format!(
+                    "Admin User: {}\nAdmin Pass: ****** (startup override)\nAllow Web Init: {}",
+                    self.auth.admin_user, self.auth.allow_web_init
+                )
+            } else {
+                format!(
+                    "Admin User: <resolved from database or default>\nAdmin Pass: ****** (startup override)\nAllow Web Init: {}",
+                    self.auth.allow_web_init
+                )
+            }
+        } else {
+            format!("Auth Store: SQLite\nAllow Web Init: {}", self.auth.allow_web_init)
+        };
         format!(
             "\n\
          Landscape Home Path: {}\n\
          \n\
          [Auth]\n\
-         Admin User: {}\n\
-         Admin Pass: ******\n\
+         {}\n\
          \n\
          [Log]\n\
          Log Path: {}\n\
@@ -186,7 +207,7 @@ impl RuntimeConfig {
           Step Threshold: {}ms\n\
           Samples Per Server: {}\n",
             self.home_path.display(),
-            self.auth.admin_user,
+            auth_summary,
             self.log.log_path.display(),
             self.log.debug,
             self.log.log_output_in_terminal,

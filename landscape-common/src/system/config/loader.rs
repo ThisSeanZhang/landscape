@@ -35,7 +35,7 @@ const fn default_debug_mode() -> bool {
     }
 }
 
-fn read_home_config_file(home_path: PathBuf) -> LandscapeConfig {
+pub fn read_home_config_file(home_path: &std::path::Path) -> LandscapeConfig {
     let config_path = home_path.join(LAND_CONFIG);
     if config_path.exists() && config_path.is_file() {
         let config_raw = match std::fs::read_to_string(&config_path) {
@@ -86,11 +86,24 @@ impl RuntimeConfig {
             home_path = home_path.components().collect();
         }
 
-        let config = file_config.unwrap_or_else(|| read_home_config_file(home_path.clone()));
+        let config = file_config.unwrap_or_else(|| read_home_config_file(&home_path));
 
         let auth = AuthRuntimeConfig {
-            admin_user: read_value(&args.admin_user, &config.auth.admin_user, "root".to_string()),
-            admin_pass: read_value(&args.admin_pass, &config.auth.admin_pass, "root".to_string()),
+            admin_user: read_value(
+                &args.admin_user,
+                &config.auth.admin_user,
+                crate::DEFAULT_ADMIN_USERNAME.to_string(),
+            ),
+            admin_pass: read_value(
+                &args.admin_pass,
+                &config.auth.admin_pass,
+                crate::DEFAULT_ADMIN_USERNAME.to_string(),
+            ),
+            admin_user_overridden: args.admin_user.is_some(),
+            admin_pass_overridden: args.admin_pass.is_some(),
+            file_admin_user: config.auth.admin_user.clone(),
+            file_admin_pass: config.auth.admin_pass.clone(),
+            allow_web_init: read_value(&args.allow_web_init, &config.auth.allow_web_init, false),
         };
 
         let default_log_path = home_path.join(LANDSCAPE_LOG_DIR_NAME);
@@ -138,7 +151,6 @@ impl RuntimeConfig {
 
         RuntimeConfig {
             home_path,
-            admin_password_overridden: args.admin_pass.is_some(),
             auth,
             log,
             web,

@@ -399,3 +399,197 @@ async fn invalid_gateway_startup_import_preserves_database_and_files_without_loc
 async fn invalid_gateway_startup_import_preserves_database_and_existing_lock() {
     assert_invalid_gateway_import_preserves_existing_state(true).await;
 }
+
+#[tokio::test]
+async fn preboot_auth_info_does_not_create_db_or_break_auto_init() {
+    use landscape_common::cli::auth::{AuthAction, AuthArgs};
+
+    let home = tempfile::tempdir().unwrap();
+    let cli_args = WebCommArgs {
+        config_dir: Some(home.path().into()),
+        ..Default::default()
+    };
+    crate::auth::cli::run_cli(home.path(), &cli_args, &AuthArgs { action: AuthAction::Info })
+        .await
+        .unwrap();
+
+    // `auth info` must not create landscape_db.sqlite before first boot
+    assert!(!home.path().join(LANDSCAPE_DB_SQLITE_NAME).exists());
+
+    // Subsequent `--auto` boot succeeds normally
+    let db = auto_boot(home.path(), async { vec![physical_iface("eth0")] }).await.unwrap();
+    assert_eq!(db.iface_store().list().await.unwrap().len(), 1);
+    assert_eq!(db.lan_network_store().list().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn preboot_auth_reset_password_survives_first_boot_with_and_without_auto() {
+    use landscape::sys_service::auth_service::AuthService;
+    use landscape_common::cli::auth::{AuthAction, AuthArgs};
+
+    // Case 1: With `--auto`
+    let home_auto = tempfile::tempdir().unwrap();
+    let cli_args = WebCommArgs {
+        config_dir: Some(home_auto.path().into()),
+        ..Default::default()
+    };
+    crate::auth::cli::run_cli(
+        home_auto.path(),
+        &cli_args,
+        &AuthArgs {
+            action: AuthAction::ResetPassword {
+                user: Some("ops".into()),
+                pass: Some("PrebootPass1".into()),
+                stdin: false,
+                enable: false,
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let db_auto =
+        auto_boot(home_auto.path(), async { vec![physical_iface("eth0")] }).await.unwrap();
+    assert_eq!(db_auto.iface_store().list().await.unwrap().len(), 1);
+    let runtime_auto = RuntimeConfig::new(cli_args);
+    let auth_auto =
+        AuthService::bootstrap(home_auto.path().into(), runtime_auto.auth, db_auto).await.unwrap();
+    assert!(auth_auto.login("ops", "PrebootPass1").await.is_ok());
+
+    // Case 2: Without `--auto`
+    let home_plain = tempfile::tempdir().unwrap();
+    let cli_args2 = WebCommArgs {
+        config_dir: Some(home_plain.path().into()),
+        ..Default::default()
+    };
+    crate::auth::cli::run_cli(
+        home_plain.path(),
+        &cli_args2,
+        &AuthArgs {
+            action: AuthAction::ResetPassword {
+                user: Some("ops2".into()),
+                pass: Some("PrebootPass2".into()),
+                stdin: false,
+                enable: false,
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let (cfg2, files2) = StartupFiles::load(home_plain.path(), cli_args2).unwrap();
+    let db_plain = prepare_startup_init(
+        home_plain.path(),
+        &cfg2,
+        files2.init_config,
+        AutoInitOutcome::Skipped,
+    )
+    .await
+    .unwrap();
+    assert!(home_plain.path().join(INIT_LOCK_FILE_NAME).is_file());
+    let auth_plain =
+        AuthService::bootstrap(home_plain.path().into(), cfg2.auth, db_plain).await.unwrap();
+    assert!(auth_plain.login("ops2", "PrebootPass2").await.is_ok());
+}
+
+#[tokio::test]
+async fn auth_reset_password_rejects_shadowed_top_level_user_or_pass_flags() {
+    use landscape_common::cli::auth::{AuthAction, AuthArgs};
+
+    let home = tempfile::tempdir().unwrap();
+    let shadowed_args = WebCommArgs {
+        config_dir: Some(home.path().into()),
+        admin_user: Some("alice".into()),
+        admin_pass: Some("StrongPass1".into()),
+        ..Default::default()
+    };
+    let err = crate::auth::cli::run_cli_with_argv(
+        home.path(),
+        &shadowed_args,
+        &AuthArgs {
+            action: AuthAction::ResetPassword {
+                user: None,
+                pass: None,
+                stdin: false,
+                enable: false,
+            },
+        },
+        &[
+            "landscape".into(),
+            "--user".into(),
+            "alice".into(),
+            "--pass".into(),
+            "StrongPass1".into(),
+            "auth".into(),
+            "reset-password".into(),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, landscape::sys_service::auth_service::AuthCliError::InvalidUsage(_)));
+
+    assert!(crate::auth::cli::has_shadowed_auth_flags_in_argv([
+        "landscape",
+        "--pass=StrongPass1",
+        "auth",
+        "reset-password",
+    ]));
+    assert!(!crate::auth::cli::has_shadowed_auth_flags_in_argv([
+        "landscape",
+        "auth",
+        "reset-password",
+        "--user",
+        "alice",
+        "--pass",
+        "StrongPass1",
+    ]));
+}
+
+#[tokio::test]
+async fn failed_preboot_auth_reset_password_does_not_create_db_or_break_auto_init() {
+    use landscape_common::cli::auth::{AuthAction, AuthArgs};
+
+    let home = tempfile::tempdir().unwrap();
+    let cli_args = WebCommArgs {
+        config_dir: Some(home.path().into()),
+        ..Default::default()
+    };
+
+    // Weak password must fail BEFORE creating landscape_db.sqlite.
+    let err = crate::auth::cli::run_cli_with_argv(
+        home.path(),
+        &cli_args,
+        &AuthArgs {
+            action: AuthAction::ResetPassword {
+                user: Some("ops".into()),
+                pass: Some("weak".into()),
+                stdin: false,
+                enable: false,
+            },
+        },
+        &["landscape".into(), "auth".into(), "reset-password".into()],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        landscape::sys_service::auth_service::AuthCliError::Password(
+            landscape_common::system::auth::PasswordChangeError::PasswordTooWeak
+        )
+    ));
+    assert!(!home.path().join(LANDSCAPE_DB_SQLITE_NAME).exists());
+
+    // Subsequent `--auto` boot succeeds cleanly and sets 0600 permissions on SQLite.
+    let db = auto_boot(home.path(), async { vec![physical_iface("eth0")] }).await.unwrap();
+    assert_eq!(db.iface_store().list().await.unwrap().len(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(home.path().join(LANDSCAPE_DB_SQLITE_NAME))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}

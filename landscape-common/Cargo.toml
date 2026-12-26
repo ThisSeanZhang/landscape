@@ -14,7 +14,6 @@ base64 = { workspace = true }
 argon2 = { workspace = true }
 rand = { workspace = true }
 png = { workspace = true }
-subtle = { workspace = true }
 http = { workspace = true }
 landscape-macro = { path = "../landscape-macro" }
 

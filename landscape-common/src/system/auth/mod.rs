@@ -19,9 +19,13 @@ pub struct LoginInfo {
 pub struct LoginResult {
     pub success: bool,
     pub token: String,
+    pub nickname: String,
 }
 
-pub use api::ChangePasswordRequest;
+pub use api::{
+    AuthMode, AuthResetTarget, AuthSessionInfo, AuthStatusResponse, ChangePasswordRequest,
+    InitAdminRequest, ResetLocalPasswordRequest,
+};
 pub use config::LandscapeAuthConfig;
 pub use error::{AuthError, PasswordChangeError, SystemSettingError, UserConfigError};
 pub use runtime::AuthRuntimeConfig;

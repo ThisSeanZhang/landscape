@@ -120,6 +120,10 @@ impl Modify for SecurityAddon {
         landscape_common::domain::geo::GeoIpConfig,
         // Auth types
         landscape_common::system::auth::LoginResult,
+        landscape_common::system::auth::AuthStatusResponse,
+        landscape_common::system::auth::InitAdminRequest,
+        landscape_common::system::auth::AuthSessionInfo,
+        landscape_common::system::auth::ResetLocalPasswordRequest,
         landscape_common::system::config::ChangePasswordRequest,
         // Schemas referenced by IntoParams but not auto-registered
         landscape_common::system::metric::connect::ConnectSortKey,
@@ -280,13 +284,20 @@ fn prefix_paths(openapi: &mut utoipa::openapi::OpenApi, prefix: &str) {
 }
 
 /// Build the full OpenAPI spec with correct URL prefixes matching actual served routes.
+/// Always includes `POST /api/auth/init` so compile-time schema export covers all endpoints.
+#[cfg(test)]
 pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
+    build_runtime_openapi_spec(true)
+}
+
+/// Build the OpenAPI spec served at `/api/docs`, omitting `POST /api/auth/init` when disabled.
+pub fn build_runtime_openapi_spec(include_web_init: bool) -> utoipa::openapi::OpenApi {
     // We need one router that carries the ApiDoc base spec
     let (_, mut spec) =
         OpenApiRouter::<LandscapeApp>::with_openapi(ApiDoc::openapi()).split_for_parts();
 
-    // Auth (state = Arc<AuthRuntimeConfig>)
-    let (_, mut auth_openapi) = get_auth_openapi_router().split_for_parts();
+    // Auth (state = AuthService)
+    let (_, mut auth_openapi) = get_auth_openapi_router(include_web_init).split_for_parts();
     prefix_paths(&mut auth_openapi, "/api/auth");
     spec.merge(auth_openapi);
 
@@ -479,25 +490,101 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
 }
 
 /// Serve the same feature-dependent schema to the Web UI and external clients.
-/// Serialize once so each request only needs a cheap Bytes clone.
-pub fn documentation_router() -> anyhow::Result<Router> {
-    let spec = build_full_openapi_spec();
-    let json = Bytes::from(spec.to_json()?);
-    let yaml = Bytes::from(yaml_serde::to_string(&spec)?);
+/// Pre-serializes once so each request only clones a `Bytes` buffer. When initial
+/// web setup is pending at startup, both variants are cached so `/api/auth/init`
+/// disappears from the advertised OpenAPI documents immediately once setup completes.
+pub fn documentation_router(
+    auth: landscape::sys_service::auth_service::AuthService,
+) -> anyhow::Result<Router> {
+    let docs = OpenApiDocs::build(auth.need_web_init())?;
+    Ok(docs.into_router(move || {
+        let auth = auth.clone();
+        async move { auth.check_need_web_init().await }
+    }))
+}
 
-    let json_headers = [
-        (header::CONTENT_TYPE, "application/json"),
-        (header::CONTENT_DISPOSITION, "attachment; filename=\"openapi.json\""),
-    ];
-    let yaml_headers = [
-        (header::CONTENT_TYPE, "application/yaml"),
-        (header::CONTENT_DISPOSITION, "attachment; filename=\"openapi.yaml\""),
-    ];
+#[derive(Clone)]
+struct SerializedOpenApi {
+    json: Bytes,
+    yaml: Bytes,
+}
 
-    Ok(Router::new()
-        .route("/docs", get(Redirect::temporary("/docs/")))
-        .route("/openapi.json", get((json_headers, json)))
-        .route("/openapi.yaml", get((yaml_headers, yaml))))
+impl SerializedOpenApi {
+    fn from_spec(spec: &utoipa::openapi::OpenApi) -> anyhow::Result<Self> {
+        Ok(Self {
+            json: Bytes::from(spec.to_json()?),
+            yaml: Bytes::from(yaml_serde::to_string(spec)?),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct OpenApiDocs {
+    without_init: SerializedOpenApi,
+    with_init: Option<SerializedOpenApi>,
+}
+
+impl OpenApiDocs {
+    fn build(initial_need_web_init: bool) -> anyhow::Result<Self> {
+        let without_init = SerializedOpenApi::from_spec(&build_runtime_openapi_spec(false))?;
+        let with_init = if initial_need_web_init {
+            Some(SerializedOpenApi::from_spec(&build_runtime_openapi_spec(true))?)
+        } else {
+            None
+        };
+        Ok(Self { without_init, with_init })
+    }
+
+    fn into_router<F, Fut>(self, check_need_init: F) -> Router
+    where
+        F: Fn() -> Fut + Clone + Send + Sync + 'static,
+        Fut: std::future::Future<Output = bool> + Send + 'static,
+    {
+        let json_headers = [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"openapi.json\""),
+        ];
+        let yaml_headers = [
+            (header::CONTENT_TYPE, "application/yaml"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"openapi.yaml\""),
+        ];
+
+        let json_docs = self.clone();
+        let json_check = check_need_init.clone();
+        let yaml_docs = self;
+        let yaml_check = check_need_init;
+
+        Router::new()
+            .route("/docs", get(Redirect::temporary("/docs/")))
+            .route(
+                "/openapi.json",
+                get(move || {
+                    let docs = json_docs.clone();
+                    let check = json_check.clone();
+                    async move {
+                        let body = match docs.with_init {
+                            Some(with_init) if check().await => with_init.json,
+                            _ => docs.without_init.json,
+                        };
+                        (json_headers, body)
+                    }
+                }),
+            )
+            .route(
+                "/openapi.yaml",
+                get(move || {
+                    let docs = yaml_docs.clone();
+                    let check = yaml_check.clone();
+                    async move {
+                        let body = match docs.with_init {
+                            Some(with_init) if check().await => with_init.yaml,
+                            _ => docs.without_init.yaml,
+                        };
+                        (yaml_headers, body)
+                    }
+                }),
+            )
+    }
 }
 
 #[cfg(test)]
@@ -526,31 +613,49 @@ mod tests {
 
     #[tokio::test]
     async fn downloadable_documents_match_the_runtime_schema() {
-        let app = Router::new().nest("/api", documentation_router().unwrap());
-        let expected = serde_json::to_value(build_full_openapi_spec()).unwrap();
-        for format in ["json", "yaml"] {
-            let filename = format!("openapi.{format}");
-            let request = Request::get(format!("/api/{filename}")).body(Body::empty()).unwrap();
-            let response = app.clone().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
-            assert_eq!(response.headers()[header::CONTENT_TYPE], format!("application/{format}"));
-            assert_eq!(
-                response.headers()[header::CONTENT_DISPOSITION],
-                format!("attachment; filename=\"{filename}\"")
-            );
-            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            let actual: serde_json::Value = if format == "json" {
-                serde_json::from_slice(&bytes).unwrap()
-            } else {
-                yaml_serde::from_slice(&bytes).unwrap()
-            };
-            assert_eq!(actual, expected);
+        let need_init = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let checker = need_init.clone();
+        let app = Router::new().nest(
+            "/api",
+            OpenApiDocs::build(true).unwrap().into_router(move || {
+                let flag = checker.clone();
+                async move { flag.load(std::sync::atomic::Ordering::Acquire) }
+            }),
+        );
+        let expected_with_init = serde_json::to_value(build_full_openapi_spec()).unwrap();
+        let expected_without_init =
+            serde_json::to_value(build_runtime_openapi_spec(false)).unwrap();
+        for (active_init, expected) in [(true, expected_with_init), (false, expected_without_init)]
+        {
+            need_init.store(active_init, std::sync::atomic::Ordering::Release);
+            for format in ["json", "yaml"] {
+                let filename = format!("openapi.{format}");
+                let request = Request::get(format!("/api/{filename}")).body(Body::empty()).unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(
+                    response.headers()[header::CONTENT_TYPE],
+                    format!("application/{format}")
+                );
+                assert_eq!(
+                    response.headers()[header::CONTENT_DISPOSITION],
+                    format!("attachment; filename=\"{filename}\"")
+                );
+                let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                let actual: serde_json::Value = if format == "json" {
+                    serde_json::from_slice(&bytes).unwrap()
+                } else {
+                    yaml_serde::from_slice(&bytes).unwrap()
+                };
+                assert_eq!(actual, expected);
+            }
         }
     }
 
     #[tokio::test]
     async fn legacy_docs_url_redirects_to_the_web_ui() {
-        let app = Router::new().nest("/api", documentation_router().unwrap());
+        let app = Router::new()
+            .nest("/api", OpenApiDocs::build(false).unwrap().into_router(|| async { false }));
         let request = Request::get("/api/docs").body(Body::empty()).unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);

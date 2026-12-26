@@ -101,7 +101,9 @@ Run as `root`:
 ./landscape-webserver
 ```
 
-Defaults: config at `/root/.landscape-router`, HTTPS on port `6443`, user/pass `root` / `root`.
+The default configuration directory is `/root/.landscape-router` and HTTPS listens on port `6443`. On first start without configured credentials, Landscape generates a random password for `root`. Run `./landscape-webserver auth info` as root to view it, then change it after signing in.
+
+To create the first administrator in the WebUI, set `allow_web_init = true` under `[auth]` in `landscape.toml` before starting on a trusted network.
 
 Landscape can start directly without any pre-created configuration file. If you want to initialize it through `landscape_init.toml`, see the configuration guide on the documentation site.
 

@@ -1,10 +1,10 @@
 use axum::extract::FromRef;
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::system::config::{
-    ChangePasswordRequest, ConfigUpdateError, UpdateConnectMetricConfigRequest,
-    UpdateDnsCacheConfigRequest, UpdateDnsMetricConfigRequest, UpdateDohConfigRequest,
-    UpdateGatewayConfigRequest, UpdateLanHostnameConfigRequest, UpdateSelfMonitorConfigRequest,
-    UpdateTimeConfigRequest, UpdateUiConfigRequest,
+    ConfigUpdateError, UpdateConnectMetricConfigRequest, UpdateDnsCacheConfigRequest,
+    UpdateDnsMetricConfigRequest, UpdateDohConfigRequest, UpdateGatewayConfigRequest,
+    UpdateLanHostnameConfigRequest, UpdateSelfMonitorConfigRequest, UpdateTimeConfigRequest,
+    UpdateUiConfigRequest,
 };
 use landscape_core::time::SyncTimeService;
 
@@ -20,7 +20,6 @@ pub(crate) enum SystemConfigChange {
     SelfMonitor(UpdateSelfMonitorConfigRequest),
     Gateway(UpdateGatewayConfigRequest),
     Ui(UpdateUiConfigRequest),
-    Password(ChangePasswordRequest),
 }
 
 #[derive(Clone)]
@@ -78,7 +77,6 @@ impl SystemConfigEditor {
                 self.config.update_gateway_config(req.new_gateway, req.expected_hash).await
             }
             Ui(req) => Ok(self.config.update_ui_config(req.new_ui, req.expected_hash).await?),
-            Password(req) => self.config.change_password(req).await,
         }
     }
 }

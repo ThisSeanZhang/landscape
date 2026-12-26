@@ -1,5 +1,5 @@
 use axum::{
-    Router,
+    Extension, Router,
     extract::{
         State, WebSocketUpgrade,
         ws::{CloseFrame, Message, Utf8Bytes, WebSocket},
@@ -14,22 +14,30 @@ use landscape_common::{
 use tokio::sync::broadcast;
 
 use crate::LandscapeApp;
+use crate::auth::WsAuthSession;
 
 pub async fn get_docker_images_socks_paths() -> Router<LandscapeApp> {
     Router::new().route("/tasks", get(listen_task_event))
 }
 
 async fn listen_task_event(
+    Extension(auth): Extension<WsAuthSession>,
     State(state): State<LandscapeApp>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| {
-        handle_socket(socket, state.docker_service.pull_manager.get_event_sock())
+    let events = state.docker_service.pull_manager.get_event_sock();
+    ws.on_upgrade(move |socket| async move {
+        spawn_task(
+            task_label::task::WS_DOCKER_TASKS,
+            auth.serve(socket, async move |socket| {
+                handle_socket(socket, events).await;
+            }),
+        );
     })
 }
 
 async fn handle_socket(
-    mut socket: WebSocket,
+    socket: &mut WebSocket,
     mut img_task_sock: broadcast::Receiver<ImgPullEvent>,
 ) {
     if socket.send(Message::Ping(vec![1, 2, 3].into())).await.is_err() {
@@ -37,51 +45,49 @@ async fn handle_socket(
         return;
     }
 
-    spawn_task(task_label::task::WS_DOCKER_TASKS, async move {
-        loop {
-            let msg = tokio::select! {
-                msg = socket.recv() => {
-                    if let Some(msg) = msg {
-                        if let Ok(msg) = msg
-                            && handle_websocket_msg(msg).await {
-                                break;
-                            }
-                    } else {
-                        break;
-                    }
-                    continue;
-                }
-                data = img_task_sock.recv() => {
-                    data
-                }
-            };
-            match msg {
-                Ok(msg) => {
-                    let data = serde_json::to_string(&msg).unwrap();
-                    if let Err(e) = socket.send(Message::Text(Utf8Bytes::from(&data))).await {
-                        tracing::info!("send data error: {e:?}");
-                    }
-                    // tracing::info!("send data: {msg:?}");
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    // ignore
-                }
-                Err(_) => {
-                    if let Err(e) = socket
-                        .send(Message::Close(Some(CloseFrame {
-                            code: axum::extract::ws::close_code::NORMAL,
-                            reason: Utf8Bytes::from("Goodbye"),
-                        })))
-                        .await
-                    {
-                        tracing::info!("Could not send Close due to {e}, probably it is ok?");
-                    }
+    loop {
+        let msg = tokio::select! {
+            msg = socket.recv() => {
+                if let Some(msg) = msg {
+                    if let Ok(msg) = msg
+                        && handle_websocket_msg(msg).await {
+                            break;
+                        }
+                } else {
                     break;
                 }
+                continue;
+            }
+            data = img_task_sock.recv() => {
+                data
+            }
+        };
+        match msg {
+            Ok(msg) => {
+                let data = serde_json::to_string(&msg).unwrap();
+                if let Err(e) = socket.send(Message::Text(Utf8Bytes::from(&data))).await {
+                    tracing::info!("send data error: {e:?}");
+                }
+                // tracing::info!("send data: {msg:?}");
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                // ignore
+            }
+            Err(_) => {
+                if let Err(e) = socket
+                    .send(Message::Close(Some(CloseFrame {
+                        code: axum::extract::ws::close_code::NORMAL,
+                        reason: Utf8Bytes::from("Goodbye"),
+                    })))
+                    .await
+                {
+                    tracing::info!("Could not send Close due to {e}, probably it is ok?");
+                }
+                break;
             }
         }
-        tracing::info!("Websocket context destroyed");
-    });
+    }
+    tracing::info!("Websocket context destroyed");
 }
 
 async fn handle_websocket_msg(msg: Message) -> bool {

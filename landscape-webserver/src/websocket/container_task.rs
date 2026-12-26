@@ -1,5 +1,5 @@
 use axum::{
-    Router,
+    Extension, Router,
     extract::{
         Path, Query, State, WebSocketUpgrade,
         ws::{CloseFrame, Message, Utf8Bytes, WebSocket},
@@ -14,6 +14,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::LandscapeApp;
+use crate::auth::WsAuthSession;
 use crate::websocket::web_pty;
 
 pub async fn get_container_images_socks_paths() -> Router<LandscapeApp> {
@@ -23,6 +24,7 @@ pub async fn get_container_images_socks_paths() -> Router<LandscapeApp> {
 }
 
 async fn exec_container_pty(
+    Extension(auth): Extension<WsAuthSession>,
     State(state): State<LandscapeApp>,
     Path(id): Path<Uuid>,
     Query(param): Query<serde_json::Value>,
@@ -47,22 +49,25 @@ async fn exec_container_pty(
         }
     };
     ws.on_upgrade(move |socket| async move {
-        web_pty::spawn_pty_socket(socket, session, channel);
+        web_pty::spawn_pty_socket(socket, session, channel, auth);
     })
 }
 
 async fn listen_task_event(
+    Extension(auth): Extension<WsAuthSession>,
     State(state): State<LandscapeApp>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
     // Subscribe before acknowledging the upgrade so an immediate HTTP
     // snapshot cannot race registration of this receiver.
     let events = state.container_service.pull_manager.get_event_sock();
-    ws.on_upgrade(move |socket| handle_socket(socket, events))
+    ws.on_upgrade(move |socket| async move {
+        auth.serve(socket, async move |socket| handle_socket(socket, events).await).await;
+    })
 }
 
 async fn handle_socket(
-    mut socket: WebSocket,
+    socket: &mut WebSocket,
     mut image_task_sock: broadcast::Receiver<ContainerImageEvent>,
 ) {
     if socket.send(Message::Ping(vec![1, 2, 3].into())).await.is_err() {

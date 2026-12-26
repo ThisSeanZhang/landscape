@@ -1,3 +1,4 @@
+pub mod auth_service;
 pub mod config_service;
 pub mod dns_service;
 pub mod ebpf_service;

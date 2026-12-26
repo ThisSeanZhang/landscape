@@ -54,6 +54,7 @@ pem = { workspace = true }
 instant-acme = { workspace = true }
 base64 = { workspace = true }
 jsonwebtoken = { workspace = true }
+subtle = { workspace = true }
 x509-parser = { workspace = true }
 hmac = { workspace = true }
 md-5 = { workspace = true }
