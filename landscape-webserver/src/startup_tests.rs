@@ -158,11 +158,7 @@ async fn deleting_auto_init_lock_still_resets_saved_config() {
     assert!(lock.is_file());
 }
 
-#[tokio::test]
-async fn auto_with_eligible_interface_saves_lan_and_dhcp() {
-    let home = tempfile::tempdir().unwrap();
-    let db = auto_boot(home.path(), async { vec![physical_iface("eth0")] }).await.unwrap();
-    assert!(home.path().join(INIT_LOCK_FILE_NAME).is_file());
+async fn assert_default_lan(db: &LandscapeDBServiceProvider) {
     let ifaces = db.iface_store().list().await.unwrap();
     let networks = db.lan_network_store().list().await.unwrap();
     let members = db.lan_network_member_store().list().await.unwrap();
@@ -180,14 +176,40 @@ async fn auto_with_eligible_interface_saves_lan_and_dhcp() {
     assert_eq!(dhcp[0].lan_network_id, networks[0].id);
 }
 
+async fn assert_empty_lan(db: &LandscapeDBServiceProvider) {
+    assert!(db.iface_store().list().await.unwrap().is_empty());
+    assert!(db.lan_network_store().list().await.unwrap().is_empty());
+    assert!(db.lan_network_member_store().list().await.unwrap().is_empty());
+    assert!(db.dhcp_v4_server_store().list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn auto_with_eligible_interface_saves_lan_and_dhcp() {
+    let home = tempfile::tempdir().unwrap();
+    let db = auto_boot(home.path(), async { vec![physical_iface("eth0")] }).await.unwrap();
+    assert!(home.path().join(INIT_LOCK_FILE_NAME).is_file());
+    assert_default_lan(&db).await;
+}
+
+async fn assert_auto_bridge_conflict(home: &Path) {
+    use landscape_common::error::LdApiErrorInfo;
+
+    // Inserting the bridge fails after staging a physical interface with the same name.
+    let result = auto_boot(home, async { vec![physical_iface(LANDSCAPE_DEFAULT_LAN_NAME)] }).await;
+    let Err(StartupError::Database(error)) = result else {
+        panic!("expected a LAN bridge name conflict");
+    };
+    assert_eq!(error.error_id(), "lan_network.iface_in_use");
+    assert!(!home.join(INIT_LOCK_FILE_NAME).exists());
+}
+
 #[tokio::test]
 async fn auto_failure_does_not_mark_initialization_complete() {
     let home = tempfile::tempdir().unwrap();
-    // The requested bridge cannot also be one of its physical members.
-    let result =
-        auto_boot(home.path(), async { vec![physical_iface(LANDSCAPE_DEFAULT_LAN_NAME)] }).await;
-    assert!(matches!(result, Err(StartupError::Database(_))));
-    assert!(!home.path().join(INIT_LOCK_FILE_NAME).exists());
+    assert_auto_bridge_conflict(home.path()).await;
+    let path = home.path().join(LANDSCAPE_DB_SQLITE_NAME);
+    let db = LandscapeDBServiceProvider::file_test_db(&path).await;
+    assert_empty_lan(&db).await;
 }
 
 #[tokio::test]
@@ -422,20 +444,15 @@ async fn preboot_auth_info_does_not_create_db_or_break_auto_init() {
     assert_eq!(db.lan_network_store().list().await.unwrap().len(), 1);
 }
 
-#[tokio::test]
-async fn preboot_auth_reset_password_survives_first_boot_with_and_without_auto() {
-    use landscape::sys_service::auth_service::AuthService;
+async fn provision_ops(home: &Path) {
     use landscape_common::cli::auth::{AuthAction, AuthArgs};
 
-    // Case 1: With `--auto`
-    let home_auto = tempfile::tempdir().unwrap();
-    let cli_args = WebCommArgs {
-        config_dir: Some(home_auto.path().into()),
-        ..Default::default()
-    };
     crate::auth::cli::run_cli(
-        home_auto.path(),
-        &cli_args,
+        home,
+        &WebCommArgs {
+            config_dir: Some(home.into()),
+            ..Default::default()
+        },
         &AuthArgs {
             action: AuthAction::ResetPassword {
                 user: Some("ops".into()),
@@ -447,49 +464,64 @@ async fn preboot_auth_reset_password_survives_first_boot_with_and_without_auto()
     )
     .await
     .unwrap();
+}
 
-    let db_auto =
-        auto_boot(home_auto.path(), async { vec![physical_iface("eth0")] }).await.unwrap();
-    assert_eq!(db_auto.iface_store().list().await.unwrap().len(), 1);
-    let runtime_auto = RuntimeConfig::new(cli_args);
-    let auth_auto =
-        AuthService::bootstrap(home_auto.path().into(), runtime_auto.auth, db_auto).await.unwrap();
-    assert!(auth_auto.login("ops", "PrebootPass1").await.is_ok());
+async fn assert_ops_boot(home: &Path, auto: bool) {
+    use landscape::sys_service::auth_service::AuthService;
 
-    // Case 2: Without `--auto`
-    let home_plain = tempfile::tempdir().unwrap();
-    let cli_args2 = WebCommArgs {
-        config_dir: Some(home_plain.path().into()),
+    let args = WebCommArgs {
+        config_dir: Some(home.into()),
+        auto,
         ..Default::default()
     };
-    crate::auth::cli::run_cli(
-        home_plain.path(),
-        &cli_args2,
-        &AuthArgs {
-            action: AuthAction::ResetPassword {
-                user: Some("ops2".into()),
-                pass: Some("PrebootPass2".into()),
-                stdin: false,
-                enable: false,
-            },
-        },
-    )
+    let (config, files) = StartupFiles::load(home, args).unwrap();
+    let outcome = do_auto_init(home, &config, &files, async {
+        assert!(auto, "unexpected interface discovery");
+        vec![physical_iface("eth0")]
+    })
     .await
     .unwrap();
+    let db = prepare_startup_init(home, &config, files.init_config, outcome).await.unwrap();
+    assert!(home.join(INIT_LOCK_FILE_NAME).is_file());
+    if auto {
+        assert_default_lan(&db).await;
+    } else {
+        assert_empty_lan(&db).await;
+    }
+    let auth = AuthService::bootstrap(home.into(), config.auth, db).await.unwrap();
+    assert!(auth.login("ops", "PrebootPass1").await.unwrap().success);
+}
 
-    let (cfg2, files2) = StartupFiles::load(home_plain.path(), cli_args2).unwrap();
-    let db_plain = prepare_startup_init(
-        home_plain.path(),
-        &cfg2,
-        files2.init_config,
-        AutoInitOutcome::Skipped,
-    )
-    .await
-    .unwrap();
-    assert!(home_plain.path().join(INIT_LOCK_FILE_NAME).is_file());
-    let auth_plain =
-        AuthService::bootstrap(home_plain.path().into(), cfg2.auth, db_plain).await.unwrap();
-    assert!(auth_plain.login("ops2", "PrebootPass2").await.is_ok());
+#[tokio::test]
+async fn preboot_auth_reset_password_survives_first_boot_with_and_without_auto() {
+    for auto in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        provision_ops(home.path()).await;
+        assert_ops_boot(home.path(), auto).await;
+    }
+}
+
+#[tokio::test]
+async fn auto_failure_rolls_back_lan_and_preserves_preboot_auth_on_retry_with_and_without_auto() {
+    use landscape_common::system::auth::JWT_SIGNING_KEY_PURPOSE;
+
+    for retry_auto in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        provision_ops(home.path()).await;
+        let path = home.path().join(LANDSCAPE_DB_SQLITE_NAME);
+        let db = LandscapeDBServiceProvider::file_test_db(&path).await;
+        let users = db.user_store().list().await.unwrap();
+        let settings = db.list_system_settings().await.unwrap();
+
+        assert_auto_bridge_conflict(home.path()).await;
+        assert_empty_lan(&db).await;
+        assert_eq!(db.user_store().list().await.unwrap(), users);
+        assert_eq!(db.list_system_settings().await.unwrap(), settings);
+        assert!(db.list_auth_signing_keys(JWT_SIGNING_KEY_PURPOSE).await.unwrap().is_empty());
+        drop(db);
+
+        assert_ops_boot(home.path(), retry_auto).await;
+    }
 }
 
 #[tokio::test]

@@ -1,4 +1,3 @@
-use landscape_common::database::store::InternalConfigStore;
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -26,11 +25,9 @@ use landscape_common::{
     concurrency::{runtime_thread_name_fn, spawn_task, task_label, thread_name},
     database::error::DbError,
     database::store::ConfigStore,
+    domain::iface::SysIface,
+    domain::init::InitConfig,
     system::config::RuntimeConfig,
-};
-use landscape_common::{
-    domain::iface::SysIface, domain::init::InitConfig,
-    domain::lan::dhcpv4::config::DHCPv4ServiceConfig,
 };
 use landscape_core::cert::build_tls_server_config_with_shared_resolver;
 use landscape_core::time::SyncTimeService;
@@ -586,44 +583,7 @@ async fn do_auto_init(
         Some(db) => db,
         None => LandscapeDBServiceProvider::new(&config.store).await?,
     };
-    // Persist the default network, members and services with the same UUID.
-    use landscape_common::domain::lan::network::{LanNetworkConfig, LanNetworkMemberConfig};
-    let lan_network_id = uuid::Uuid::new_v4();
-    let now = landscape_common::utils::time::get_f64_timestamp();
-    let name = landscape_common::LANDSCAPE_DEFAULT_LAN_NAME.to_string();
-    let store = db_store_provider.iface_store();
-    for cfg in &default_configs {
-        store.upsert_unchecked(cfg.clone()).await?;
-    }
-    db_store_provider
-        .lan_network_store()
-        .insert(LanNetworkConfig {
-            id: lan_network_id,
-            name: name.clone(),
-            mode: landscape_common::domain::lan::network::LanNetworkMode::Interface {
-                iface_name: name,
-                create_bridge: true,
-            },
-            enable_routing: true,
-            mac: None,
-            source: Default::default(),
-            update_at: now,
-        })
-        .await?;
-    let members = default_configs
-        .into_iter()
-        .map(|c| LanNetworkMemberConfig {
-            lan_network_id,
-            iface_name: c.name,
-            tagged: false,
-            update_at: now,
-        })
-        .collect();
-    db_store_provider.lan_network_member_store().insert_many(members).await?;
-    db_store_provider
-        .dhcp_v4_server_store()
-        .insert(DHCPv4ServiceConfig::new(lan_network_id))
-        .await?;
+    db_store_provider.auto_init_ops().init_default_network(&default_configs).await?;
     write_init_lock(home_path)?;
 
     tracing::info!("Auto init: LAN network and DHCP configuration saved to database.");
