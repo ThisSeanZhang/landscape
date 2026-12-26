@@ -3359,6 +3359,8 @@ dependencies = [
  "pb-rs",
  "quick-protobuf",
  "regex",
+ "regex-automata",
+ "regex-syntax",
  "serde_json",
  "sha2 0.11.0",
  "tempfile",

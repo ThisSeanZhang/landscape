@@ -21,8 +21,8 @@ use landscape_common::{
     },
     domain::geo::{GeoConfigError, GeoError, GeoIpFileFormat, GeoServiceError},
 };
-use landscape_protobuf::geo_snapshot_hash_hex;
 use landscape_protobuf::{GeoSnapshotError, GeoSnapshotReader, GeoSnapshotSourceKind};
+use landscape_protobuf::{geo_snapshot::MAX_KEY_BYTES, geo_snapshot_hash_hex};
 use tokio_util::sync::CancellationToken;
 
 use crate::geo::download::http_client;
@@ -228,9 +228,25 @@ async fn build_site(args: &GeoBuildSiteArgs) -> Result<(), GeoCliError> {
 
     let entries = tokio::task::spawn_blocking(move || -> Result<usize, GeoCliError> {
         match adguard_key {
-            Some(key) => build_adguard_snapshot_file(&input, &output, source_id, &key, &cancel)
-                .map(|summary| summary.entries)
-                .map_err(GeoCliError::from),
+            Some(key) => {
+                let summary = build_adguard_snapshot_file(&input, &output, source_id, &key, &cancel)?;
+                // The geo CLI runs before logging is initialized. Keep stdout
+                // machine-readable and report degraded imports on stderr.
+                for skipped in summary.skipped_keys {
+                    if key.trim().len() + skipped.suffix().len() > MAX_KEY_BYTES as usize {
+                        eprintln!(
+                            "Skipped AdGuard {} because the full key exceeds {MAX_KEY_BYTES} bytes.",
+                            skipped.suffix(),
+                        );
+                        continue;
+                    }
+                    eprintln!(
+                        "Skipped AdGuard {} refresh because the patterns could not be compiled within the limit. Keeping prior data when available.",
+                        skipped.suffix(),
+                    );
+                }
+                Ok(summary.entries)
+            }
             None => {
                 let file = File::open(&input).map_err(|error| GeoCliError::input(&input, error))?;
                 build_dat_snapshot_reader(file, &output, source_id, &cancel)

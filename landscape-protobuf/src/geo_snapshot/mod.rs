@@ -31,7 +31,8 @@ pub(super) const FORMAT_VERSION: u16 = 2;
 pub(super) const FORMAT_VERSION_V1: u16 = 1;
 pub(super) const HASH_ALGO_SHA256_PAYLOAD: u8 = 1;
 
-pub(super) const MAX_KEY_BYTES: u32 = 4096;
+/// Maximum UTF-8 size of a complete key, including any importer suffix.
+pub const MAX_KEY_BYTES: u32 = 4096;
 pub(super) const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) const MIN_INDEX_ENTRY_BYTES: u64 = 4 + 1 + 32 + 8 + 8 + 8;
 
@@ -77,6 +78,9 @@ pub struct GeoSnapshotMetadata {
     pub hash_algo: u8,
     pub source_id: Uuid,
     pub created_at_ms: u64,
+    /// Importer revision stored in formerly reserved header bytes. Zero for
+    /// older snapshots and sources that do not need a conversion upgrade.
+    pub importer_revision: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

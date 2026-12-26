@@ -119,3 +119,66 @@ async fn snapshot_stream_rebuilds_cache_without_loading_all_rules() {
         SiteSnapshotReader::open(&snapshot_path).unwrap().index().content_hashes_hex()
     );
 }
+
+#[tokio::test]
+async fn adguard_snapshot_round_trips_scoped_exceptions_through_cache_refresh() {
+    use landscape_common::domain::geo::GeoConfigKey;
+    use landscape_core::geo_cache::SiteMatcherRegistry;
+    use std::sync::Arc;
+
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("adguard.txt");
+    let snapshot = dir.path().join("adguard.snap");
+    let id = Uuid::new_v4();
+    let repo = SiteCacheRepository::new(GeoCacheDatabase::site_mem().await);
+    let registry = SiteMatcherRegistry::new(repo.clone());
+    let config = |key: &str| GeoConfigKey {
+        name: "ads".into(),
+        key: key.into(),
+        attribute_key: None,
+        inverse: false,
+    };
+    let mut first_base = None;
+    for prefix in ["static", "cdn"] {
+        std::fs::write(
+            &input,
+            format!("||example.com^\n@@||{prefix}*.example.com^\n/^ads[0-9]\\.test$/\n"),
+        )
+        .unwrap();
+        super::super::site_snapshot::build_adguard_snapshot_file(
+            &input,
+            &snapshot,
+            id,
+            "ads",
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let reader = SiteSnapshotReader::open(&snapshot).unwrap();
+        let hashes = reader.index().content_hashes_hex();
+        let (tx, rx) = mpsc::channel(8);
+        let producer = tokio::task::spawn_blocking(move || {
+            stream_snapshot_cache_events(reader, hashes, tx, CancellationToken::new())
+        });
+        repo.replace_stream("ads", rx).await.unwrap();
+        producer.await.unwrap().unwrap();
+        registry.reconcile().await;
+
+        let base = registry.get_or_build(&config("ADS")).await.unwrap();
+        let wildcard = registry.get_or_build(&config("ADS-WILDCARD")).await.unwrap();
+        let regex = registry.get_or_build(&config("ADS-REGEX")).await.unwrap();
+        let allow = registry.get_or_build(&config("ADS-ALLOW")).await.unwrap();
+        assert!(Arc::ptr_eq(&base, first_base.get_or_insert_with(|| base.clone())));
+        assert!(base.is_match_normalized("static1.example.com"));
+        assert!(regex.is_match_normalized("ads2.test"));
+        assert!(!regex.is_match_normalized("ads2.test.invalid"));
+        assert!(wildcard.is_empty());
+        for candidate in ["static", "cdn"] {
+            let name = format!("{candidate}1.example.com");
+            assert_eq!(
+                wildcard.shared_exceptions().unwrap().is_match_normalized(&name),
+                candidate == prefix
+            );
+            assert_eq!(allow.is_match_normalized(&name), candidate == prefix);
+        }
+    }
+}

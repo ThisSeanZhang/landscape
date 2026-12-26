@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { WarningFilledIcon } from "@/icons";
+import type { adguardKeys } from "@/lib/geo/adguard";
 import { useI18n } from "vue-i18n";
 import { computed, ref } from "vue";
 
+const props = defineProps<{ keys: ReturnType<typeof adguardKeys> }>();
 const { t } = useI18n();
 const show = ref(false);
 
@@ -15,16 +17,33 @@ interface RuleRow {
   reason: string;
 }
 
-const supportedRules = computed<RuleRow[]>(() => [
-  { rule: "||domain^", reason: desc("supported_1") },
-  { rule: "||domain^$important", reason: desc("supported_2") },
+const supportedRules = computed(() => [
   {
-    rule: "0.0.0.0 domain / 127.0.0.1 domain / :: domain / ::1 domain",
+    key: props.keys.base,
+    rule: "||domain.com^ / domain.com / ||domain.com^$important",
+    reason: desc("supported_1"),
+  },
+  {
+    key: props.keys.base,
+    rule: "0.0.0.0 domain.com / ::1 domain.com",
     reason: desc("supported_3"),
   },
-  { rule: "domain.com / domain.com$important", reason: desc("supported_4") },
-  { rule: "||ads*.domain^ / *.domain.com", reason: desc("supported_6") },
-  { rule: "@@||domain^", reason: desc("supported_5") },
+  { key: props.keys.exact, rule: "|domain.com^", reason: desc("exact") },
+  {
+    key: props.keys.wildcard,
+    rule: "||ads*.domain.com^",
+    reason: desc("wildcard"),
+  },
+  {
+    key: props.keys.regex,
+    rule: "/^ads[0-9]+\\.domain\\.com$/",
+    reason: desc("regex"),
+  },
+  {
+    key: props.keys.allow,
+    rule: "@@||domain.com^",
+    reason: desc("allow"),
+  },
 ]);
 
 const skippedRules = computed<RuleRow[]>(() => [
@@ -35,7 +54,10 @@ const skippedRules = computed<RuleRow[]>(() => [
   },
   { rule: "||domain.com/path^ / |https://domain|", reason: desc("skipped_3") },
   { rule: "## / #@# / #?#", reason: desc("skipped_4") },
-  { rule: "/pattern/", reason: desc("skipped_5") },
+  {
+    rule: "/ads/ , /\\.com$/ , /^foo:80\\.test$/",
+    reason: desc("skipped_5"),
+  },
   { rule: "! / #", reason: desc("skipped_6") },
 ]);
 </script>
@@ -59,9 +81,10 @@ const skippedRules = computed<RuleRow[]>(() => [
       }}</n-text>
     </div>
   </n-popover>
-  <n-modal v-model:show="show" style="max-width: 520px">
+  <n-modal v-model:show="show" style="max-width: min(640px, 96vw)">
     <n-card size="small" closable :title="sup('title')" @close="show = false">
-      <n-flex vertical :size="10">
+      <n-flex vertical :size="10" style="max-height: 74vh; overflow: auto">
+        <n-text>{{ noticeText }}</n-text>
         <n-flex vertical :size="4">
           <n-text type="success" strong style="font-size: 13px">{{
             sup("supported_title")
@@ -76,9 +99,17 @@ const skippedRules = computed<RuleRow[]>(() => [
             <tbody>
               <tr v-for="r in supportedRules" :key="r.rule">
                 <td>
-                  <code>{{ r.rule }}</code>
+                  <code style="overflow-wrap: anywhere">{{ r.rule }}</code>
                 </td>
-                <td>{{ r.reason }}</td>
+                <td>
+                  <code v-if="r.key" style="overflow-wrap: anywhere">{{
+                    r.key
+                  }}</code>
+                  <n-text v-else type="warning">{{
+                    sup("key_too_long")
+                  }}</n-text>
+                  <div>{{ r.reason }}</div>
+                </td>
               </tr>
             </tbody>
           </n-table>
@@ -98,7 +129,7 @@ const skippedRules = computed<RuleRow[]>(() => [
             <tbody>
               <tr v-for="r in skippedRules" :key="r.rule">
                 <td>
-                  <code>{{ r.rule }}</code>
+                  <code style="overflow-wrap: anywhere">{{ r.rule }}</code>
                 </td>
                 <td>{{ r.reason }}</td>
               </tr>

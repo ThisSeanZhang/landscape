@@ -38,6 +38,15 @@ impl GeoSnapshotWriter {
         source_kind: GeoSnapshotSourceKind,
         source_id: Uuid,
     ) -> Result<Self, GeoSnapshotError> {
+        Self::create_with_revision(final_path, source_kind, source_id, 0)
+    }
+
+    pub(super) fn create_with_revision(
+        final_path: impl Into<PathBuf>,
+        source_kind: GeoSnapshotSourceKind,
+        source_id: Uuid,
+        revision: u32,
+    ) -> Result<Self, GeoSnapshotError> {
         let final_path = final_path.into();
         let tmp_path = tmp_path_for(&final_path);
         if let Some(parent) = final_path.parent() {
@@ -48,7 +57,7 @@ impl GeoSnapshotWriter {
             let file =
                 OpenOptions::new().write(true).create(true).truncate(true).open(&tmp_path)?;
             let mut inner = BufWriter::new(file);
-            inner.write_all(&encode_header(source_kind, source_id, now_ms()))?;
+            inner.write_all(&encode_header(source_kind, source_id, now_ms(), revision))?;
             Ok(Self {
                 final_path,
                 tmp_path: tmp_path.clone(),

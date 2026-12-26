@@ -55,6 +55,28 @@ pub enum GeoSiteSource {
 
 pub const DEFAULT_ADGUARD_KEY: &str = "ADGUARD";
 
+/// The user-provided key is the stem, even when it already contains a suffix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdguardKey {
+    Base,
+    Exact,
+    Wildcard,
+    Regex,
+    Allow,
+}
+
+impl AdguardKey {
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Base => "",
+            Self::Exact => "-EXACT",
+            Self::Wildcard => "-WILDCARD",
+            Self::Regex => "-REGEX",
+            Self::Allow => "-ALLOW",
+        }
+    }
+}
+
 fn default_adguard_key() -> String {
     DEFAULT_ADGUARD_KEY.to_string()
 }
@@ -107,6 +129,10 @@ pub struct GeoSiteLookupResult {
 
 /// Marks a rule that excludes names from the other rules of its key.
 pub const GEO_SITE_EXCEPTION_ATTRIBUTE: &str = "@@";
+
+/// An opt-in pattern exception also applies to sibling blocking keys selected
+/// in the same DNS rule. Never infer this from a GeoSite key's spelling alone.
+pub const ADGUARD_SHARED_EXCEPTION: &str = "@@:adguard";
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

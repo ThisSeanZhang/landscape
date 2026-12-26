@@ -12,6 +12,7 @@ use super::GeoSiteService;
 use crate::geo::child::{self, BuildKind, BuildRequest};
 use crate::geo::download::{GeoDownloadError, download_to_sealed};
 use crate::geo::raw_file::raw_dat_path;
+use crate::geo::site_snapshot::ADGUARD_REVISION;
 use crate::geo::storage::{geo_snapshot_path, write_bytes_to_sealed};
 use crate::geo::{GeoCacheApplyResult, GeoTaskMode};
 
@@ -41,7 +42,9 @@ impl GeoSiteService {
             }
 
             self.tasks.advance(source_id, GeoTaskPhase::Applying);
-            match self.apply_snapshot(&config.name, &snapshot_path, true, cancel).await {
+            // A valid AdGuard import can intentionally remove its last key.
+            let skip_empty = !matches!(config.source, GeoSiteSource::AdguardHome { .. });
+            match self.apply_snapshot(&config.name, &snapshot_path, skip_empty, cancel).await {
                 Ok(apply_result) => {
                     tracing::info!(
                         "restored geo site cache '{}' from snapshot {:?}",
@@ -205,8 +208,8 @@ impl GeoSiteService {
         self.notify_geo_changes(apply_result.changed_keys).await;
     }
 
-    /// Build the snapshot from the raw file when it is missing. Used by the
-    /// restore path, which must not touch the network.
+    /// Upgrade single-key AdGuard snapshots from the local source once.
+    /// Restore must not touch the network, even if only a snapshot survives.
     async fn ensure_snapshot(
         &self,
         config: &GeoSiteSourceConfig,
@@ -215,7 +218,23 @@ impl GeoSiteService {
         cancel: &CancellationToken,
     ) -> Result<bool, GeoError> {
         if snapshot_path.exists() {
-            return Ok(true);
+            if !matches!(config.source, GeoSiteSource::AdguardHome { .. }) || !raw_path.exists() {
+                return Ok(true);
+            }
+            let path = snapshot_path.to_owned();
+            let current = tokio::task::spawn_blocking(move || {
+                SiteSnapshotReader::open(path)
+                    .is_ok_and(|reader| reader.metadata().importer_revision == ADGUARD_REVISION)
+            })
+            .await
+            .map_err(|e| {
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
+                    "inspect AdGuard snapshot: {e}"
+                )))
+            })?;
+            if current {
+                return Ok(true);
+            }
         }
         if !raw_path.exists() {
             return Ok(false);

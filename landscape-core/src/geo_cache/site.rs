@@ -6,8 +6,9 @@ use landscape_common::{
     database::error::DbError,
     domain::dns::rule::DomainMatchType,
     domain::geo::{
-        GEO_SITE_EXCEPTION_ATTRIBUTE, GeoDomainConfig, GeoFileCacheKey, GeoSiteFileConfig,
-        QueryGeoKey, site_attributes_from_json, site_attributes_to_json, site_pattern_is_valid,
+        ADGUARD_SHARED_EXCEPTION, GEO_SITE_EXCEPTION_ATTRIBUTE, GeoDomainConfig, GeoFileCacheKey,
+        GeoSiteFileConfig, QueryGeoKey, site_attributes_from_json, site_attributes_to_json,
+        site_pattern_is_valid,
     },
 };
 use serde::Deserialize;
@@ -121,12 +122,20 @@ impl MatcherBatch {
         attribute: Option<&str>,
     ) -> Result<Option<DomainMatcher>, DbError> {
         let rules = batches.iter().filter(|batch| batch.matches(attribute));
-        let Some(matcher) = Self::compile_selected(rules)? else {
-            return Ok(None);
+        let matcher = Self::compile_selected(rules)?;
+        let is_shared = |batch: &&Self| {
+            batch.is_exception() && batch.attributes.contains(ADGUARD_SHARED_EXCEPTION)
         };
+        let shared = Self::compile_selected(batches.iter().filter(is_shared))?;
+        // Exception-only companions can narrow a sibling, but cannot be
+        // matched (or inverted) on their own.
+        if matcher.is_none() && (shared.is_none() || attribute.is_some()) {
+            return Ok(None);
+        }
         // Exceptions apply to the whole key, whatever the attribute filter.
-        let exceptions = Self::compile_selected(batches.iter().filter(|b| b.is_exception()))?;
-        Ok(Some(matcher.with_exceptions(exceptions)))
+        let exceptions =
+            Self::compile_selected(batches.iter().filter(|b| b.is_exception() && !is_shared(b)))?;
+        Ok(Some(matcher.unwrap_or_default().with_exceptions(exceptions, shared)))
     }
 
     fn compile_selected<'b>(
@@ -472,6 +481,7 @@ impl SiteCacheRepository {
         }
         // A marker, not something to filter by.
         attrs.remove(GEO_SITE_EXCEPTION_ATTRIBUTE);
+        attrs.remove(ADGUARD_SHARED_EXCEPTION);
         Ok(attrs.into_iter().collect())
     }
 

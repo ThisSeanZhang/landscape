@@ -45,8 +45,21 @@ impl SiteSnapshotWriter {
         final_path: impl Into<PathBuf>,
         source_id: uuid::Uuid,
     ) -> Result<Self, GeoSnapshotError> {
+        Self::create_with_revision(final_path, source_id, 0)
+    }
+
+    pub fn create_with_revision(
+        final_path: impl Into<PathBuf>,
+        source_id: uuid::Uuid,
+        revision: u32,
+    ) -> Result<Self, GeoSnapshotError> {
         Ok(Self {
-            inner: GeoSnapshotWriter::create(final_path, GeoSnapshotSourceKind::Site, source_id)?,
+            inner: GeoSnapshotWriter::create_with_revision(
+                final_path,
+                GeoSnapshotSourceKind::Site,
+                source_id,
+                revision,
+            )?,
             value_buf: String::new(),
             attributes: Vec::new(),
             item_buf: Vec::new(),

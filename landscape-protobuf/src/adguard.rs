@@ -7,8 +7,13 @@ use std::{
 use landscape_common::domain::dns::rule::DomainMatchType;
 use landscape_common::domain::geo::{GeoError, GeoServiceError, GeoSiteFileConfig};
 
+mod keyed;
+mod regex_rules;
 mod set;
 mod wildcard;
+
+use keyed::AdditionalRules;
+pub use keyed::{stream_adguard_keys, stream_adguard_keys_with_fallback};
 
 use set::RuleSet;
 use wildcard::{Wildcard, WildcardExceptions, WildcardSet, is_valid_wildcard, parent_domain};
@@ -25,6 +30,9 @@ pub struct AdguardNegativeRules {
     /// that agree on `$important`. The second set holds those that have it.
     disabled: [RuleSet; 2],
     disabled_wildcards: [WildcardSet; 2],
+    /// The original key predates wildcard exceptions, bare end anchors and
+    /// importance-sensitive badfilter. Keep its exclusions stable on refresh.
+    legacy_exceptions: RuleSet,
 }
 
 fn modifier_name(modifier: &str) -> Option<&str> {
@@ -227,7 +235,7 @@ pub fn parse_adguard_rules_with(
         let mut stream = stream_adguard_rules(Cursor::new(contents), negative_rules, should_stop);
         loop {
             check_cancelled(should_stop)?;
-            if !stream.read_candidates()? {
+            if !stream.read_candidates(None)? {
                 break;
             }
         }
@@ -240,18 +248,36 @@ pub fn parse_adguard_rules_with(
 /// candidates (`@@` exceptions and `$badfilter` rules). This pass keeps at
 /// most the negative-rule set in memory, not the full candidate list.
 pub fn parse_adguard_negative_rules<R, F>(
-    mut reader: R,
+    reader: R,
     should_stop: F,
 ) -> Result<AdguardNegativeRules, GeoError>
 where
     R: BufRead,
     F: Fn() -> bool,
 {
+    let (rules, wildcard_error) = collect_negative_rules(reader, should_stop)?;
+    // The flat importer applies wildcard exceptions to every hostname.
+    if let Some(reason) = wildcard_error {
+        return Err(GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
+            "adguard exceptions rejected: {reason}"
+        ))));
+    }
+    Ok(rules)
+}
+
+// Only the keyed importer can keep using the independent rules when the
+// wildcard exception set fails. Input and cancellation errors remain fatal.
+fn collect_negative_rules(
+    mut reader: impl BufRead,
+    should_stop: impl Fn() -> bool,
+) -> Result<(AdguardNegativeRules, Option<String>), GeoError> {
     let mut line_bytes = Vec::new();
     // Without and with `$important`.
     let mut raw_exceptions = <[RuleSet; 2]>::default();
     let mut disabled_exceptions = <[RuleSet; 2]>::default();
     let mut disabled = <[RuleSet; 2]>::default();
+    let mut legacy_exceptions = RuleSet::default();
+    let mut legacy_disabled_exceptions = RuleSet::default();
     let mut raw_wildcard_exceptions = <[WildcardSet; 2]>::default();
     let mut disabled_wildcard_exceptions = <[WildcardSet; 2]>::default();
     let mut disabled_wildcards = <[WildcardSet; 2]>::default();
@@ -291,6 +317,17 @@ where
             wildcards[important].insert(rule.full, &rule.pattern);
             continue;
         }
+        if exception {
+            let hostname = pattern.split('$').next().unwrap_or_default();
+            if !hostname.ends_with('|') || hostname.ends_with("^|") {
+                let set = if badfilter {
+                    &mut legacy_disabled_exceptions
+                } else {
+                    &mut legacy_exceptions
+                };
+                set.insert(rule.full, rule.pattern.as_bytes());
+            }
+        }
         let rules = match (exception, badfilter) {
             (true, true) => &mut disabled_exceptions,
             (true, false) => &mut raw_exceptions,
@@ -299,6 +336,10 @@ where
         rules[important].insert(rule.full, rule.pattern.as_bytes());
     }
     let mut exceptions = RuleSet::default();
+    if !legacy_disabled_exceptions.is_empty() {
+        let all = std::mem::take(&mut legacy_exceptions);
+        legacy_exceptions.extend_without(&all, &legacy_disabled_exceptions);
+    }
     for (raw, disabled) in raw_exceptions.iter().zip(&disabled_exceptions) {
         exceptions.extend_without(raw, disabled);
     }
@@ -309,17 +350,18 @@ where
         raw.remove_all(disabled);
         wildcard_exceptions.append(raw);
     }
-    let wildcard_exceptions = WildcardExceptions::new(wildcard_exceptions).map_err(|reason| {
-        GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
-            "adguard exceptions rejected: {reason}"
-        )))
-    })?;
-    Ok(AdguardNegativeRules {
+    let (wildcard_exceptions, wildcard_error) = match WildcardExceptions::new(wildcard_exceptions) {
+        Ok(compiled) => (compiled, None),
+        Err(reason) => (WildcardExceptions::default(), Some(reason)),
+    };
+    let rules = AdguardNegativeRules {
+        legacy_exceptions,
         exceptions,
         wildcard_exceptions,
         disabled,
         disabled_wildcards,
-    })
+    };
+    Ok((rules, wildcard_error))
 }
 
 /// Second pass for AdGuard input. Positive rules are parsed and emitted one at
@@ -371,46 +413,69 @@ where
 impl<R: BufRead, F: Fn() -> bool> AdguardRuleStream<R, F> {
     // Scan a line once for both the buffered and streaming APIs. Borrow all
     // candidates from it and copy only distinct, unblocked names into `seen`.
-    fn read_candidates(&mut self) -> Result<bool, GeoError> {
+    fn read_candidates(
+        &mut self,
+        mut extra: Option<&mut AdditionalRules>,
+    ) -> Result<bool, GeoError> {
         if !read_line(&mut self.reader, &mut self.line_bytes)? {
             return Ok(false);
+        }
+        // Lowercasing a regex changes escapes such as \D into \d.
+        if let Some(extra) = extra.as_deref_mut()
+            && self.line_bytes.contains(&b'/')
+            && let Ok(line) = std::str::from_utf8(&self.line_bytes)
+            && extra.regex.read(line.trim())
+        {
+            return Ok(true);
         }
         self.line_bytes.make_ascii_lowercase();
         let line = String::from_utf8_lossy(&self.line_bytes);
         let negative_rules = &self.negative_rules;
         let seen = &mut self.seen;
-        let mut consider = |full: bool, domain: &str, important: bool| {
+        let split = extra.is_some();
+        let consider = |target: &mut RuleSet,
+                        full: bool,
+                        domain: &str,
+                        important: bool,
+                        legacy: bool| {
             let bytes = domain.as_bytes();
-            let fully_excepted = !negative_rules.exceptions.is_empty()
-                && ((full && negative_rules.exceptions.contains(true, bytes))
-                    || negative_rules.exceptions.covers_domain(bytes))
-                || negative_rules.wildcard_exceptions.cover(full, domain);
-            let disabled = &negative_rules.disabled[usize::from(important)];
-            if !disabled.contains(full, bytes) && !fully_excepted {
-                seen.insert(full, bytes);
+            let exceptions =
+                if legacy { &negative_rules.legacy_exceptions } else { &negative_rules.exceptions };
+            let disabled = negative_rules.disabled[usize::from(important)].contains(full, bytes)
+                || (legacy
+                    && negative_rules.disabled[usize::from(!important)].contains(full, bytes));
+            if disabled
+                || full && exceptions.contains(true, bytes)
+                || exceptions.covers_domain(bytes)
+                || !split && negative_rules.wildcard_exceptions.cover(full, domain)
+            {
+                return;
             }
+            target.insert(full, bytes);
         };
         match preprocess_adguard_line(&line).and_then(parse_candidates) {
             Some(Candidates::Hosts(domains)) => {
                 for domain in domains.split_ascii_whitespace() {
                     check_cancelled(&self.should_stop)?;
                     if is_valid_dns_domain(domain) {
-                        consider(true, domain, false);
+                        consider(seen, true, domain, false, split);
                     }
                 }
             }
             Some(Candidates::Domain { full, pattern, important }) if pattern.contains('*') => {
-                if !negative_rules.disabled_wildcards[usize::from(important)]
-                    .contains(full, pattern)
+                if !extra.is_some_and(|extra| extra.skip_wildcards)
+                    && !negative_rules.disabled_wildcards[usize::from(important)]
+                        .contains(full, pattern)
                     && !negative_rules.exceptions.covers_domain(parent_domain(pattern).as_bytes())
                     && !negative_rules.wildcard_exceptions.cover(full, pattern)
                 {
                     self.wildcards.insert(full, pattern);
                 }
             }
-            Some(Candidates::Domain { full, pattern, important }) => {
-                consider(full, pattern, important)
-            }
+            Some(Candidates::Domain { full, pattern, important }) => match extra {
+                Some(extra) if full => consider(&mut extra.exact, true, pattern, important, false),
+                _ => consider(seen, full, pattern, important, split),
+            },
             None => {}
         }
         Ok(true)
@@ -447,7 +512,7 @@ impl<R: BufRead, F: Fn() -> bool> AdguardRuleStream<R, F> {
                 }
                 return self.next_partial_exception();
             }
-            if !self.read_candidates()? {
+            if !self.read_candidates(None)? {
                 self.eof = true;
                 self.negative_rules.disabled = Default::default();
                 self.compiled_wildcards =

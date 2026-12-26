@@ -14,6 +14,7 @@ import { FormInst, FormRules } from "naive-ui";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import ConfigModal from "@/components/common/ConfigModal.vue";
+import { adguardKeys, MAX_GEO_KEY_BYTES } from "@/lib/geo/adguard";
 import AdguardRuleInfo from "./AdguardRuleInfo.vue";
 
 const emit = defineEmits(["refresh"]);
@@ -78,7 +79,7 @@ const rule_enabled = computed({
 });
 
 async function saveRule() {
-  if (!formRef.value) return;
+  if (!formRef.value || !keys.value.base) return;
   try {
     await formRef.value.validate();
   } catch (err) {
@@ -122,9 +123,23 @@ const adguard_url = computed({
 const adguard_key = computed({
   get: () =>
     rule.value?.source.t === "adguard_home" ? rule.value.source.key : undefined,
-  set: (v: string) => {
-    if (rule.value?.source.t === "adguard_home") rule.value.source.key = v;
+  set: (v: string | null) => {
+    if (rule.value?.source.t === "adguard_home")
+      rule.value.source.key = v ?? "";
   },
+});
+const keys = computed(() => adguardKeys(adguard_key.value));
+const keyFeedback = computed(() => {
+  const { base, skipped } = keys.value;
+  if (!base) {
+    return t("geo.geo_site.adguard_key_too_long", { limit: MAX_GEO_KEY_BYTES });
+  }
+  if (skipped.length) {
+    return t("geo.geo_site.adguard_skipped_keys", {
+      limit: MAX_GEO_KEY_BYTES,
+      suffixes: skipped.join(", "),
+    });
+  }
 });
 
 function addDomainToItem(item: GeoSiteDirectItem) {
@@ -199,7 +214,7 @@ const matchTypeOptions = [
                   margin-left: 4px;
                 "
               >
-                <AdguardRuleInfo />
+                <AdguardRuleInfo :keys="keys" />
               </span>
             </n-radio>
           </n-radio-group>
@@ -295,7 +310,14 @@ const matchTypeOptions = [
               placeholder="https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"
             />
           </n-form-item-gi>
-          <n-form-item-gi :label="t('geo.geo_site.adguard_key')" :span="5">
+          <n-form-item-gi
+            :label="t('geo.geo_site.adguard_key')"
+            :span="5"
+            :validation-status="
+              !keys.base ? 'error' : keys.skipped.length ? 'warning' : undefined
+            "
+            :feedback="keyFeedback"
+          >
             <n-input
               v-model:value="adguard_key"
               clearable
@@ -311,7 +333,7 @@ const matchTypeOptions = [
         <n-button
           :loading="commit_spin"
           @click="saveRule"
-          :disabled="!isModified"
+          :disabled="!isModified || !keys.base"
         >
           {{ t("common.save") }}
         </n-button>

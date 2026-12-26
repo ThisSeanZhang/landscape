@@ -168,7 +168,7 @@ impl EngineBuilder {
                     if inverse {
                         negative_geo.push(matcher);
                     } else {
-                        positive_geo.push(matcher);
+                        positive_geo.push((config, matcher));
                     }
                 }
             }
@@ -176,7 +176,8 @@ impl EngineBuilder {
 
         // Manual rules can also become empty during compilation. Only an
         // intentionally empty source list can opt into match_all.
-        let matcher = RuntimeRuleMatcher::new(manual, positive_geo, negative_geo, match_all);
+        let matcher =
+            RuntimeRuleMatcher::from_sources(manual, positive_geo, negative_geo, match_all);
         (!matcher.is_empty()).then_some(matcher)
     }
 }
@@ -302,6 +303,230 @@ mod tests {
             block_metadata_queries: true,
             update_at: 0.0,
         }
+    }
+
+    async fn adguard_builder(input: &str) -> (EngineBuilder, SiteCacheRepository) {
+        use landscape_protobuf::adguard::stream_adguard_keys;
+        use std::{collections::HashMap, io::Cursor};
+
+        let (builder, repo) = builder().await;
+        let mut groups = HashMap::<_, Vec<_>>::new();
+        let failed = stream_adguard_keys(
+            Cursor::new(input),
+            || false,
+            |kind, rule| {
+                groups.entry(format!("MY-LIST{}", kind.suffix())).or_default().push(rule);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(failed.is_empty());
+        for (key, rules) in groups {
+            write_geo_entry(&repo, &key, "imported", rules).await;
+        }
+        (builder, repo)
+    }
+
+    fn selected(suffix: &str) -> RuleSource {
+        RuleSource::GeoKey(missing_key(&format!("MY-LIST{suffix}"), false))
+    }
+
+    #[tokio::test]
+    async fn adguard_split_selection_is_scoped_to_the_rule_and_source() {
+        let (builder, repo) = adguard_builder(
+            "||example.com^\n0.0.0.0 hosts.test\n|single.test^\n||ad*.site.test^\n\
+             @@||safe.example.com^\n@@||static-v*.example.com^\n@@|ad1.site.test^\n\
+             /^log[0-9]\\.test$/\n@@/^ok\\.example\\.com$/\n",
+        )
+        .await;
+        let base = vec![selected("")];
+        let all = vec![selected("-REGEX"), selected(""), selected("-EXACT"), selected("-WILDCARD")];
+        let upstream = DnsUpstreamConfig::default();
+        let (redirects, resolver, deps) = builder
+            .build_flow(
+                7,
+                vec![dns_rule(10, base, upstream.id)],
+                vec![redirect(all)],
+                vec![],
+                vec![upstream],
+            )
+            .await;
+        assert_eq!(deps.geo_keys.len(), 4);
+        for (domain, old, combined) in [
+            ("example.com", true, true),
+            ("safe.example.com", false, false),
+            ("static-v1.example.com", true, false),
+            ("ok.example.com", true, false),
+            ("hosts.test", true, true),
+            ("sub.hosts.test", false, false),
+            ("single.test", false, true),
+            ("sub.single.test", false, false),
+            ("ad1.site.test", false, false),
+            ("ad2.site.test", false, true),
+            ("log9.test", false, true),
+        ] {
+            assert_eq!(resolver.find_match(&pd(domain)).is_some(), old, "{domain}");
+            assert_eq!(
+                redirects.lookup(&pd(domain), RecordType::A, None).is_some(),
+                combined,
+                "{domain}"
+            );
+        }
+
+        let name = "static-v1.example.com";
+        let allowed = pd(name);
+        let key = missing_key("MY-LIST-WILDCARD", false);
+        assert!(repo.list_attributes(&key.get_file_cache_key()).await.unwrap().is_empty());
+        repo.replace_by_name(
+            "other",
+            "MY-LIST",
+            "other",
+            vec![SiteRuleRow::new(DomainMatchType::Full, name.into(), HashSet::new())],
+        )
+        .await
+        .unwrap();
+        let other = RuleSource::GeoKey(GeoConfigKey {
+            name: "other".into(),
+            ..missing_key("MY-LIST", false)
+        });
+        for extra in [manual(name), selected("-ALLOW"), other] {
+            let sources = vec![selected(""), selected("-WILDCARD"), extra];
+            let matcher =
+                builder.build_rule_matcher(sources, false, &mut Default::default()).await.unwrap();
+            assert!(matcher.is_match(&allowed));
+        }
+    }
+
+    #[tokio::test]
+    async fn adguard_exception_only_companion_is_never_an_inverse_match_all() {
+        let (builder, _) = adguard_builder("||trbo.com^\n@@||static-v*.trbo.com^\n").await;
+        let resolver = builder
+            .build_rule_matcher(
+                vec![selected(""), selected("-WILDCARD")],
+                false,
+                &mut Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(resolver.is_match(&pd("ads.trbo.com")));
+        assert!(!resolver.is_match(&pd("static-v1.trbo.com")));
+        for inverse in [false, true] {
+            let source = RuleSource::GeoKey(missing_key("MY-LIST-WILDCARD", inverse));
+            assert!(
+                builder
+                    .build_rule_matcher(vec![source], true, &mut Default::default())
+                    .await
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn adguard_unmatchable_or_cancelled_wildcards_do_not_enable_inverse_rules() {
+        let label = "a".repeat(64);
+        let (builder, _) =
+            adguard_builder(&format!("||base.test^\n||{label}*.test^\n@@||{label}*.test.net^\n"))
+                .await;
+        for key in ["MY-LIST-WILDCARD", "MY-LIST-ALLOW"] {
+            let inverse = RuleSource::GeoKey(missing_key(key, true));
+            assert!(
+                builder
+                    .build_rule_matcher(vec![inverse], true, &mut Default::default())
+                    .await
+                    .is_none()
+            );
+        }
+
+        let inverse = || RuleSource::GeoKey(missing_key("MY-LIST-WILDCARD", true));
+        let partial = "||base.test^\n||ad*.test^\n@@|ad*.test^";
+        let (builder, _) = adguard_builder(partial).await;
+        let matcher = builder
+            .build_rule_matcher(vec![inverse()], true, &mut Default::default())
+            .await
+            .unwrap();
+        assert!(!matcher.is_match(&pd("x.ads.test")));
+        assert!(matcher.is_match(&pd("ads.test")));
+
+        let (builder, _) = adguard_builder(&format!("{partial}\n@@|*.ad*.test^")).await;
+        assert!(
+            builder
+                .build_rule_matcher(vec![inverse()], true, &mut Default::default())
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn adguard_unmatchable_regexes_cannot_be_inverted_into_match_all() {
+        let (builder, _) =
+            adguard_builder("||base.test^\n/^foo:80\\.test$/\n@@/^bar:443\\.test$/").await;
+        for key in ["MY-LIST-REGEX", "MY-LIST-ALLOW"] {
+            let inverse = RuleSource::GeoKey(missing_key(key, true));
+            assert!(
+                builder
+                    .build_rule_matcher(vec![inverse], true, &mut Default::default())
+                    .await
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn adguard_cancelled_regex_cannot_capture_unrelated_queries_when_inverted() {
+        let (builder, _) = adguard_builder(
+            "||example.com^\n/^Ads[0-9]+\\.example\\.com$/\n@@/^ads.*\\.example\\.com$/\n",
+        )
+        .await;
+        let inverse = RuleSource::GeoKey(missing_key("MY-LIST-REGEX", true));
+        assert!(
+            builder
+                .build_rule_matcher(vec![inverse], true, &mut Default::default())
+                .await
+                .is_none()
+        );
+
+        let sources = vec![selected(""), selected("-REGEX")];
+        let combined =
+            builder.build_rule_matcher(sources, false, &mut Default::default()).await.unwrap();
+        assert!(combined.is_match(&pd("www.example.com")));
+        assert!(!combined.is_match(&pd("ads1.example.com")));
+
+        let (builder, _) = adguard_builder("/^ads[0-9]+\\.test$/\n@@/^ads1\\.test$/").await;
+        let inverse = RuleSource::GeoKey(missing_key("MY-LIST-REGEX", true));
+        let matcher =
+            builder.build_rule_matcher(vec![inverse], true, &mut Default::default()).await.unwrap();
+        assert!(!matcher.is_match(&pd("ads2.test")));
+        assert!(matcher.is_match(&pd("ads1.test")));
+    }
+
+    #[tokio::test]
+    async fn adguard_shared_exceptions_do_not_change_inverse_or_unmarked_sources() {
+        let (builder, repo) = adguard_builder("||ad.test^\n@@||a*.test^\n").await;
+        let inverted =
+            ["MY-LIST", "MY-LIST-WILDCARD"].map(|key| RuleSource::GeoKey(missing_key(key, true)));
+        let matcher = builder
+            .build_rule_matcher(inverted.into(), false, &mut Default::default())
+            .await
+            .unwrap();
+        assert!(!matcher.is_match(&pd("ad.test")));
+        assert!(matcher.is_match(&pd("other.test")));
+
+        // An arbitrary GeoSite file can use the same suffixes.
+        write_geo_entry(
+            &repo,
+            "TEST-WILDCARD",
+            "ordinary",
+            vec![domain("other.test", &[]), domain("all.example", &["@@"])],
+        )
+        .await;
+        let ordinary = vec![
+            RuleSource::GeoKey(geo_key(None)),
+            RuleSource::GeoKey(missing_key("TEST-WILDCARD", false)),
+        ];
+        let matcher =
+            builder.build_rule_matcher(ordinary, false, &mut Default::default()).await.unwrap();
+        assert!(matcher.is_match(&pd("all.example")));
+        assert!(matcher.is_match(&pd("other.test")));
     }
 
     #[tokio::test]

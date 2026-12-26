@@ -161,13 +161,16 @@ impl NameIndex {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct DomainMatcher {
     names: NameIndex,
     keyword_ac: Option<AhoCorasick>,
     regex_set: Option<RegexSet>,
     /// Names matched here are never matched by the rules above.
     exceptions: Option<Box<DomainMatcher>>,
+    /// A separately selectable AdGuard pattern group may also narrow its
+    /// siblings. Keep this separate from ordinary key-local exceptions.
+    shared_exceptions: Option<Box<DomainMatcher>>,
 }
 
 /// Both manual rules and borrowed SQLite batches feed this builder. Only
@@ -252,6 +255,7 @@ impl MatcherBuilder {
                 .regex_set
                 .map_err(|error| format!("failed to build regex set: {error}"))?,
             exceptions: None,
+            shared_exceptions: None,
         };
         // An empty exclusion set would turn an inverse GeoKey into a wildcard.
         Ok((!matcher.is_empty()).then_some(matcher))
@@ -286,12 +290,22 @@ impl DomainMatcher {
                 None
             }),
             exceptions: None,
+            shared_exceptions: None,
         }
     }
 
-    pub(super) fn with_exceptions(mut self, exceptions: Option<DomainMatcher>) -> Self {
+    pub(super) fn with_exceptions(
+        mut self,
+        exceptions: Option<DomainMatcher>,
+        shared: Option<DomainMatcher>,
+    ) -> Self {
         self.exceptions = exceptions.map(Box::new);
+        self.shared_exceptions = shared.map(Box::new);
         self
+    }
+
+    pub fn shared_exceptions(&self) -> Option<&DomainMatcher> {
+        self.shared_exceptions.as_deref()
     }
 
     /// True when no effective rules survived normalization and compilation.
@@ -308,6 +322,10 @@ impl DomainMatcher {
             || self.keyword_ac.as_ref().is_some_and(|ac| ac.is_match(normalized))
             || self.regex_set.as_ref().is_some_and(|set| set.is_match(normalized)))
             && !self.exceptions.as_ref().is_some_and(|rules| rules.is_match_normalized(normalized))
+            && !self
+                .shared_exceptions
+                .as_ref()
+                .is_some_and(|rules| rules.is_match_normalized(normalized))
     }
 }
 

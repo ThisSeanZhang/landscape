@@ -6,6 +6,7 @@ use landscape_common::domain::dns::{
 };
 
 use crate::domain::ParsedDomain;
+use landscape_common::domain::geo::{AdguardKey, GeoConfigKey};
 
 pub use landscape_core::geo_cache::DomainMatcher;
 
@@ -15,11 +16,72 @@ pub(super) struct Literal {
     pub subdomains: bool,
 }
 
+/// Bind exceptions at build time, never by looking up a subscription on
+/// the query path. Keep the owning Arc alive for registry reconciliation.
+#[derive(Debug)]
+struct GeoMatch {
+    rules: Arc<DomainMatcher>,
+    companions: Vec<Arc<DomainMatcher>>,
+}
+
+impl GeoMatch {
+    fn is_match_normalized(&self, name: &str) -> bool {
+        self.rules.is_match_normalized(name)
+            && !self
+                .companions
+                .iter()
+                .any(|m| m.shared_exceptions().is_some_and(|e| e.is_match_normalized(name)))
+    }
+
+    fn selected(sources: Vec<(GeoConfigKey, Arc<DomainMatcher>)>) -> Vec<Self> {
+        let mut shared = Vec::new();
+        for (config, matcher) in &sources {
+            if config.attribute_key.is_some() || matcher.shared_exceptions().is_none() {
+                continue;
+            }
+            for kind in [AdguardKey::Wildcard, AdguardKey::Regex] {
+                if let Some(base) = config.key.strip_suffix(kind.suffix()) {
+                    shared.push((&config.name, base, matcher));
+                }
+            }
+        }
+        let mut result = Vec::new();
+        for (config, matcher) in &sources {
+            if matcher.is_empty() {
+                continue;
+            }
+            let mut companions = Vec::new();
+            for &(name, base, other) in &shared {
+                if config.name != *name
+                    || config.attribute_key.is_some()
+                    || Arc::ptr_eq(matcher, other)
+                {
+                    continue;
+                }
+                if let Some(suffix) = config.key.strip_prefix(base)
+                    && [
+                        AdguardKey::Base,
+                        AdguardKey::Exact,
+                        AdguardKey::Wildcard,
+                        AdguardKey::Regex,
+                    ]
+                    .iter()
+                    .any(|kind| kind.suffix() == suffix)
+                {
+                    companions.push(other.clone());
+                }
+            }
+            result.push(Self { rules: matcher.clone(), companions });
+        }
+        result
+    }
+}
+
 #[derive(Debug)]
 pub struct RuntimeRuleMatcher {
     pub(super) literals: Box<[Literal]>,
     patterns: Option<Box<DomainMatcher>>,
-    positive_geo: Box<[Arc<DomainMatcher>]>,
+    positive_geo: Box<[GeoMatch]>,
     negative_geo: Box<[Arc<DomainMatcher>]>,
     match_all: bool,
 }
@@ -27,10 +89,36 @@ pub struct RuntimeRuleMatcher {
 impl RuntimeRuleMatcher {
     pub fn new(
         manual: Vec<DomainConfig>,
-        mut positive_geo: Vec<Arc<DomainMatcher>>,
+        positive_geo: Vec<Arc<DomainMatcher>>,
+        negative_geo: Vec<Arc<DomainMatcher>>,
+        match_all: bool,
+    ) -> Self {
+        let positive_geo = positive_geo
+            .into_iter()
+            .filter(|rules| !rules.is_empty())
+            .map(|rules| GeoMatch { rules, companions: Vec::new() })
+            .collect();
+        Self::build(manual, positive_geo, negative_geo, match_all)
+    }
+
+    pub(crate) fn from_sources(
+        manual: Vec<DomainConfig>,
+        positive: Vec<(GeoConfigKey, Arc<DomainMatcher>)>,
+        negative: Vec<Arc<DomainMatcher>>,
+        match_all: bool,
+    ) -> Self {
+        Self::build(manual, GeoMatch::selected(positive), negative, match_all)
+    }
+
+    fn build(
+        manual: Vec<DomainConfig>,
+        positive_geo: Vec<GeoMatch>,
         mut negative_geo: Vec<Arc<DomainMatcher>>,
         match_all: bool,
     ) -> Self {
+        // Inverse references keep their own exclusions. Sharing exceptions
+        // across inverted keys could turn a fully cancelled group into match-all.
+        negative_geo.retain(|matcher| !matcher.is_empty());
         // A Full/Domain-only rule needs no regex/keyword automata. Keep its
         // normalized strings shareable with the engine-wide literal index.
         let mut literals = Vec::new();
@@ -58,8 +146,6 @@ impl RuntimeRuleMatcher {
             let matcher = DomainMatcher::new(patterns);
             (!matcher.is_empty()).then(|| Box::new(matcher))
         };
-        positive_geo.retain(|matcher| !matcher.is_empty());
-        negative_geo.retain(|matcher| !matcher.is_empty());
         Self {
             literals: literals.into_boxed_slice(),
             patterns,

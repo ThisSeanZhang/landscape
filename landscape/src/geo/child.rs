@@ -144,6 +144,9 @@ pub(crate) async fn build_snapshot(
         return Err(failure(&request.kind, status, &stdout, &stderr));
     }
 
+    if matches!(request.kind, BuildKind::SiteAdguard { .. }) && !stderr.trim().is_empty() {
+        tracing::warn!(source_id = %request.source_id, warning = %tail(&stderr), "AdGuard import warning");
+    }
     parse_summary(&stdout).ok_or_else(|| {
         GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
             "geo build for {:?} produced no summary: {}",

@@ -20,6 +20,7 @@ pub(super) fn encode_header(
     source_kind: GeoSnapshotSourceKind,
     source_id: Uuid,
     created_at_ms: u64,
+    importer_revision: u32,
 ) -> [u8; HEADER_LEN as usize] {
     let mut header = [0u8; HEADER_LEN as usize];
     header[0..8].copy_from_slice(&HEADER_MAGIC);
@@ -29,6 +30,7 @@ pub(super) fn encode_header(
     header[12..16].copy_from_slice(&(HEADER_LEN as u32).to_le_bytes());
     header[16..32].copy_from_slice(source_id.as_bytes());
     header[32..40].copy_from_slice(&created_at_ms.to_le_bytes());
+    header[40..44].copy_from_slice(&importer_revision.to_le_bytes());
     header
 }
 
@@ -60,6 +62,7 @@ pub(super) fn decode_header(
         hash_algo,
         source_id,
         created_at_ms,
+        importer_revision: u32::from_le_bytes(header[40..44].try_into().unwrap()),
     })
 }
 

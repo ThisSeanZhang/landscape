@@ -1,14 +1,17 @@
 //! Hostname patterns with `*`. They become regexes, so a list may only hold as
-//! many as the matcher can compile. Beyond that, blocking patterns are skipped
-//! to keep the rest of the key, while exceptions fail the import: without them
-//! the list would block names it allows.
+//! many as the matcher can compile. The flat importer skips oversized blocks
+//! and rejects oversized exceptions. The keyed importer can keep the previous
+//! version of each affected key.
 
 use std::collections::{BTreeSet, HashSet};
 
 use landscape_common::domain::geo::GEO_SITE_EXCEPTION_ATTRIBUTE;
 use regex::RegexSet;
 
-use super::{DomainMatchType, GeoSiteFileConfig, MAX_DOMAIN_LEN, is_valid_dns_domain};
+use super::{
+    DomainMatchType, GeoError, GeoSiteFileConfig, MAX_DOMAIN_LEN, RuleSet, check_cancelled,
+    is_valid_dns_domain, regex_rules::matchable_regexes,
+};
 
 /// Typical patterns need about 1 KiB each and the matcher allows 10 MiB in
 /// total. Counting first avoids the memory needed to try far larger sets.
@@ -53,6 +56,51 @@ impl WildcardExceptions {
                 full || !exception.full || exception.pattern.starts_with('*')
             })
     }
+}
+
+/// Check block patterns against their own exceptions. When exporting
+/// exceptions as positive -ALLOW rules, only DNS validity matters.
+pub(super) fn matchable_wildcards<'a>(
+    rules: &'a [Wildcard],
+    excluded: Option<(&RuleSet, &WildcardExceptions)>,
+    stop: &impl Fn() -> bool,
+) -> Result<Option<Vec<&'a Wildcard>>, GeoError> {
+    let mut live = vec![true; rules.len()];
+    let mut pending = Vec::new();
+    for (rule, keep) in rules.iter().zip(&mut live) {
+        check_cancelled(stop)?;
+        // A single concrete match proves the rule is usable. Failure here
+        // proves nothing: '*' can also be empty or span label boundaries.
+        let name = rule.pattern.replace('*', "x");
+        if is_valid_dns_domain(&name)
+            && excluded.is_none_or(|(domains, patterns)| {
+                !domains.contains(true, name.as_bytes())
+                    && !domains.covers_domain(name.as_bytes())
+                    && !patterns.cover(true, &name)
+            })
+        {
+            continue;
+        }
+        *keep = false;
+        pending.push(rule.to_regex(HOSTNAME_CHARS));
+    }
+    if !pending.is_empty() {
+        let (domains, exceptions) = excluded.unzip();
+        let patterns: Vec<_> = exceptions
+            .into_iter()
+            .flat_map(|e| &e.rules)
+            .map(|rule| rule.to_regex(HOSTNAME_CHARS))
+            .collect();
+        let Some(matches) =
+            matchable_regexes(&pending, &patterns, domains.unwrap_or(&RuleSet::default()), stop)?
+        else {
+            return Ok(None);
+        };
+        for (slot, matched) in live.iter_mut().filter(|keep| !**keep).zip(matches) {
+            *slot = matched;
+        }
+    }
+    Ok(Some(rules.iter().zip(live).filter_map(|(rule, keep)| keep.then_some(rule)).collect()))
 }
 
 impl WildcardSet {

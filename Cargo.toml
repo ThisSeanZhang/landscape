@@ -45,6 +45,8 @@ chrono = "0.4.45"
 arc-swap = "1.9.2"
 dashmap = "6.2.1"
 regex = "1.13.1"
+regex-automata = { version = "0.4.16", default-features = false, features = ["dfa-build", "dfa-search", "syntax", "std", "unicode"] }
+regex-syntax = "0.8.11"
 encoding_rs = "0.8.35"
 num-bigint = "0.4.8"
 libc = "0.2.190"
