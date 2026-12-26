@@ -142,16 +142,18 @@ export function hasDnsRuleIndexConflict(
   flowRules: DNSRuleConfig[],
   original?: DnsRulePosition,
 ): boolean {
-  if (
+  const editingOriginal =
     original?.id &&
     rule.id === original.id &&
-    rule.flow_id === original.flow_id &&
-    rule.index === original.index
-  ) {
-    return false;
-  }
+    rule.flow_id === original.flow_id;
+  if (editingOriginal && rule.index === original.index) return false;
+
+  // The flow list may predate the individual rule fetched for editing.
   return flowRules.some(
-    (other) => other.flow_id === rule.flow_id && other.index === rule.index,
+    (other) =>
+      other.flow_id === rule.flow_id &&
+      other.index === rule.index &&
+      (!editingOriginal || other.id !== rule.id),
   );
 }
 

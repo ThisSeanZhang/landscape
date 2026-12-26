@@ -46,6 +46,8 @@ it("uses the fetched priority for legacy edits even when opened without a flow l
   expect(getFlowDnsRules).toHaveBeenCalledWith(7);
   draft.rule.value.index = 1;
   expect(draft.priorityConflict.value).toBe(true);
+  draft.rule.value.index = 3;
+  expect(draft.priorityConflict.value).toBe(false);
   draft.rule.value.index = 0;
   expect(draft.priorityConflict.value).toBe(false);
   target.rule_id = null;
