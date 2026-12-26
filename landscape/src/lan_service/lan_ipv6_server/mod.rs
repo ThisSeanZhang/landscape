@@ -35,6 +35,8 @@ type ResolvedPdRoute = (Vec<u8>, Option<(Ipv6Addr, u8)>);
 #[derive(Debug, Clone)]
 pub struct NaLease {
     pub suffix: u64,
+    // SOLICIT reserves a suffix. Only confirm_na makes it a dynamic assignment.
+    confirmed: bool,
     pub duid_hex: String,
     pub mac: MacAddr,
     pub hostname: Option<String>,
@@ -43,6 +45,19 @@ pub struct NaLease {
     pub preferred_time: u32,
     pub is_static: bool,
     pub prev_suffix: Option<u64>,
+}
+
+impl NaLease {
+    fn is_expired(&self, now: u64) -> bool {
+        now > self.relative_offer_time + u64::from(self.valid_time)
+    }
+
+    fn reset_offer(&mut self, now: u64, preferred_lifetime: u32) {
+        self.confirmed = false;
+        self.relative_offer_time = now;
+        self.valid_time = offer_lifetime(preferred_lifetime);
+        self.preferred_time = self.valid_time;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -586,6 +601,7 @@ impl Ipv6ServerStatus {
         }
         let now = self.boot_time.elapsed().as_secs();
         if let Some(lease) = self.na_leases_by_duid.get_mut(duid) {
+            lease.confirmed = true;
             lease.valid_time = self.valid_lifetime;
             lease.preferred_time = self.preferred_lifetime;
             lease.relative_offer_time = now;
@@ -604,9 +620,7 @@ impl Ipv6ServerStatus {
         let expired_duids: Vec<Vec<u8>> = self
             .na_leases_by_duid
             .iter()
-            .filter(|(_, lease)| {
-                !lease.is_static && now > lease.relative_offer_time + lease.valid_time as u64
-            })
+            .filter(|(_, lease)| !lease.is_static && lease.is_expired(now))
             .map(|(duid, _)| duid.clone())
             .collect();
 
@@ -631,11 +645,13 @@ impl Ipv6ServerStatus {
     }
 
     pub fn is_na_in_offer_state(&self, duid: &[u8]) -> bool {
-        let offer_lifetime = offer_lifetime(self.preferred_lifetime);
+        self.na_leases_by_duid.get(duid).is_some_and(|lease| !lease.confirmed)
+    }
+
+    fn is_na_expired(&self, duid: &[u8]) -> bool {
         self.na_leases_by_duid
             .get(duid)
-            .map(|lease| lease.valid_time == offer_lifetime)
-            .unwrap_or(false)
+            .is_some_and(|lease| lease.is_expired(self.boot_time.elapsed().as_secs()))
     }
 
     pub fn consume_prev_suffix(&mut self, duid: &[u8]) {
@@ -761,10 +777,7 @@ impl Ipv6ServerStatus {
                     evicted.prev_suffix = Some(suffix);
                     evicted.suffix = old;
                     evicted.is_static = false;
-                    evicted.relative_offer_time = now;
-                    let offer_lifetime = offer_lifetime(self.preferred_lifetime);
-                    evicted.valid_time = offer_lifetime;
-                    evicted.preferred_time = offer_lifetime;
+                    evicted.reset_offer(now, self.preferred_lifetime);
                     self.na_owners_by_suffix
                         .insert(old, SuffixOwner::DynamicDuid(evicted_duid.clone()));
                     self.set_reconfigure_key(&evicted_duid, evicted.mac);
@@ -802,10 +815,7 @@ impl Ipv6ServerStatus {
             lease.suffix = suffix;
             lease.is_static = true;
             lease.prev_suffix = (previous != suffix).then_some(previous);
-            lease.relative_offer_time = now;
-            let offer_lifetime = offer_lifetime(self.preferred_lifetime);
-            lease.valid_time = offer_lifetime;
-            lease.preferred_time = offer_lifetime;
+            lease.reset_offer(now, self.preferred_lifetime);
             changes.push_allocated(lease.clone(), (previous != suffix).then_some(previous));
         }
 
@@ -836,10 +846,7 @@ impl Ipv6ServerStatus {
         if in_dynamic_pool && !self.na_owners_by_suffix.contains_key(&old_suffix) {
             lease.is_static = false;
             lease.prev_suffix = Some(old_suffix);
-            lease.relative_offer_time = now;
-            let offer_lifetime = offer_lifetime(self.preferred_lifetime);
-            lease.valid_time = offer_lifetime;
-            lease.preferred_time = offer_lifetime;
+            lease.reset_offer(now, self.preferred_lifetime);
             self.na_owners_by_suffix.insert(old_suffix, SuffixOwner::DynamicDuid(duid.clone()));
             self.set_reconfigure_key(&duid, lease.mac);
             self.na_leases_by_duid.insert(duid, lease.clone());
@@ -1149,6 +1156,31 @@ impl Ipv6ServerStatus {
         result
     }
 
+    /// Static suffixes are published directly from the binding table.
+    /// Dynamic addresses must have reached REQUEST/REPLY and still be valid.
+    fn assigned_dynamic_leases(&self) -> impl Iterator<Item = &NaLease> {
+        let now = self.boot_time.elapsed().as_secs();
+        self.na_leases_by_duid
+            .values()
+            .filter(move |lease| !lease.is_static && lease.confirmed && !lease.is_expired(now))
+    }
+
+    /// Bulk equivalent of `all_assigned_addrs_for_mac`, including static
+    /// suffixes without a lease. Walk the lease and SLAAC tables just once.
+    pub(super) fn visit_assignments(&self, mut visit: impl FnMut(MacAddr, Ipv6AssignAddress)) {
+        let prefixes = self.qualifying_na_prefixes();
+        let bindings = self.na_static_by_mac.iter().map(|(&mac, &suffix)| (mac, suffix));
+        let leases = self.assigned_dynamic_leases().map(|l| (l.mac, l.suffix));
+        for (mac, suffix) in bindings.chain(leases) {
+            for &(prefix, len) in &prefixes {
+                visit(mac, Ipv6AssignAddress::dhcpv6(combine_prefix_suffix(prefix, len, suffix)));
+            }
+        }
+        for (&ip, entry) in &self.slaac_entries {
+            visit(entry.mac, Ipv6AssignAddress::slaac(ip));
+        }
+    }
+
     /// All addresses currently known for `mac`, each tagged with how it was
     /// obtained, so Flush consumers can distinguish IA_NA leases from SLAAC
     /// observations.
@@ -1165,7 +1197,7 @@ impl Ipv6ServerStatus {
             push_na(suffix, &mut addrs);
         }
 
-        for lease in self.na_leases_by_duid.values() {
+        for lease in self.assigned_dynamic_leases() {
             if lease.mac == *mac {
                 push_na(lease.suffix, &mut addrs);
             }
@@ -1312,6 +1344,7 @@ impl Ipv6ServerStatus {
         let offer_lifetime = offer_lifetime(self.preferred_lifetime);
         let lease = NaLease {
             suffix,
+            confirmed: false,
             hostname,
             mac,
             duid_hex: duid_to_hex(duid),
@@ -1398,6 +1431,7 @@ impl Ipv6ServerStatus {
         let offer_lifetime = offer_lifetime(self.preferred_lifetime);
         let lease = NaLease {
             suffix,
+            confirmed: false,
             hostname,
             mac,
             duid_hex: duid_to_hex(duid),

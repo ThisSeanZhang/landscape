@@ -274,22 +274,19 @@ fn handle_request_or_renew(
 
     // ── IA_NA ──
     if iana_id.is_some() {
+        // Flush and recovery omit expired leases even before GC. Check
+        // before offer/confirmation can replace the previous lifetime.
+        let was_expired = status.is_na_expired(client_duid);
         let prev_ips = status.get_na_addresses(client_duid);
 
         // Always call to pick up potential static binding changes
-        status.offer_na(client_duid, mac, None);
-        let is_first_allocation = status.is_na_in_offer_state(client_duid);
+        let offered = status.offer_na(client_duid, mac, None).unwrap_or_default();
+        let publish_all = was_expired || status.is_na_in_offer_state(client_duid);
         status.confirm_na(client_duid);
 
-        if is_first_allocation {
-            for ip in &status.get_na_addresses(client_duid) {
-                allocated_ips.push((mac, *ip));
-            }
-        } else {
-            for ip in &status.get_na_addresses(client_duid) {
-                if !prev_ips.contains(ip) {
-                    allocated_ips.push((mac, *ip));
-                }
+        for ip in offered {
+            if publish_all || !prev_ips.contains(&ip) {
+                allocated_ips.push((mac, ip));
             }
         }
     }

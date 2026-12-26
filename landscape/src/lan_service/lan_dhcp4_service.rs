@@ -166,7 +166,8 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
 
             let store_key = config.service_key();
 
-            let status = DhcpV4AssignStatus::from_config_and_devices(&config.config, bindings);
+            let mut status = DhcpV4AssignStatus::from_config_and_devices(&config.config, bindings);
+            status.iface_name.clone_from(&iface_name);
             let status_arc = Arc::new(Mutex::new(status));
             {
                 self.iface_status_map.write().await.insert(store_key.clone(), status_arc.clone());
@@ -186,7 +187,7 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
                 config.config.clone(),
                 dnr_context,
                 Some(self.lan_domain_state.clone()),
-                status_arc,
+                status_arc.clone(),
                 iface_name.clone(),
             );
             let ipv4_sender = self.ipv4_assign_sender.clone();
@@ -244,6 +245,9 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
                                     let Some(current_mac) = lan_gateway_mac(&current.dev_type, current.mac) else {
                                         continue;
                                     };
+                                    // The batch can span a DHCP release. Never date its
+                                    // replies later than the time they reached the scanner.
+                                    let observed_at = landscape_common::utils::time::get_f64_timestamp();
                                     let result = crate::arp::scan::scan_ip_info(
                                         current.index,
                                         current_mac,
@@ -251,16 +255,20 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
                                         network_mask,
                                     ).await;
 
+                                    // Keep only the latest round for directory lag recovery.
+                                    let result = Arc::new(result);
+                                    status_arc.lock().unwrap().last_scan = Some((observed_at, result.clone()));
                                     // Feed the LAN device directory (best effort;
                                     // a full scan round is a burst and the directory
                                     // coalesces it behind its debounce). The per-IP
                                     // liveness trail lives in the directory entries.
-                                    for item in &result {
+                                    for item in result.iter() {
                                         let _ = lan_discovery_sender.try_send(LanDiscoveryEvent {
                                             iface_name: scan_iface_name.clone(),
                                             mac: Some(item.mac),
                                             ip: IpAddr::V4(item.ip),
                                             source: LanDiscoverySource::Arp,
+                                            observed_at,
                                         });
                                     }
                                 }
@@ -285,7 +293,7 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
 pub struct DHCPv4ServerManagerService {
     service: ServiceManager<DHCPv4ServerStarter>,
     store: DHCPv4ServerRepository,
-    server_starter: DHCPv4ServerStarter,
+    pub(super) server_starter: DHCPv4ServerStarter,
 }
 
 #[async_trait::async_trait]

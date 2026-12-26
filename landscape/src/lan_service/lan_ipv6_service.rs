@@ -35,10 +35,10 @@ mod mac_link_map;
 pub use self::mac_link_map::{MacLinkMapCache, start_periodic_scan};
 
 #[derive(Clone)]
-struct ActiveLanBindings {
-    iface_name: String,
+pub(super) struct ActiveLanBindings {
+    pub(super) iface_name: String,
     devices: Arc<DashMap<MacAddr, Uuid>>,
-    status: Arc<Mutex<Ipv6ServerStatus>>,
+    pub(super) status: Arc<Mutex<Ipv6ServerStatus>>,
 }
 
 #[derive(Clone)]
@@ -371,6 +371,7 @@ impl ServiceStarterTrait for LanIPv6Service {
 
 #[derive(Clone)]
 pub struct LanIPv6ManagerService {
+    pub(super) status_map: Arc<DashMap<Uuid, ActiveLanBindings>>,
     store: LanIPv6V2ServiceRepository,
     service: ServiceManager<LanIPv6Service>,
     #[allow(dead_code)]
@@ -445,6 +446,7 @@ impl LanIPv6ManagerService {
         // supervisor keeps the dispatcher alive: if the dispatch task ever
         // dies, it attaches a fresh channel to the source and restarts.
         let dao_event_senders = server_starter.dao_event_senders.clone();
+        let directory_status = server_starter.status_map.clone();
         if let Some(source) = dao_event_source.clone() {
             spawn_task(
                 task_label::task::EBPF_IP6_DAO_DISPATCHER,
@@ -510,6 +512,7 @@ impl LanIPv6ManagerService {
             store,
             mac_link_map_cache,
             dao_event_source,
+            status_map: directory_status,
         }
     }
 }

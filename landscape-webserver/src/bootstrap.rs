@@ -386,6 +386,13 @@ pub(crate) async fn build_app(
     )
     .await;
 
+    landscape::lan_service::install_directory_resync(
+        &lan_device_directory,
+        db_store_provider.enrolled_device_store(),
+        &dhcp_v4_server_service,
+        &lan_ipv6_service,
+    );
+
     // Start member forwarding after the SVI services have begun publishing routes.
     let lan_lifecycle = Arc::new(
         crate::app::lan_lifecycle::LanLifecycle::new(

@@ -148,8 +148,8 @@ pub(super) fn ipv6_interface_id(ip: Ipv6Addr) -> u64 {
     u64::from_be_bytes(octets[8..16].try_into().expect("8 bytes"))
 }
 
-/// A single device as seen by the LAN. Immutable; the projection replaces
-/// whole entries (copy-on-write) instead of mutating them in place.
+/// A single device as seen by the LAN. A reader's version is immutable.
+/// The projection can edit a private version until it is shared again.
 #[derive(Debug, Clone)]
 pub struct LanDeviceEntry {
     /// Internal directory key (not the enrolled device id).
@@ -170,13 +170,19 @@ pub struct LanDeviceEntry {
     pub enrolled_ipv6_suffix: Option<u64>,
     pub ipv4: Option<Ipv4Addr>,
     pub ipv4_source: Option<AddressSourceV4>,
+    /// Most recent evidence for IPv4 ownership, retained across releases so
+    /// a delayed scan cannot undo a newer claim. IPv6 never advances it.
+    pub(super) last_ipv4_observation: f64,
     pub ipv6_addrs: HashMap<Ipv6Addr, AddressSourceV6>,
     pub iface_name: Option<String>,
     /// Epoch milliseconds of the last device-side observation (ARP/ND
     /// discovery, DHCP allocation). Configuration events (enrollment
     /// pushes, expiry bookkeeping, PD flushes) never refresh it.
-    /// `0.0` = enrolled but never observed.
+    /// `0.0` = never observed.
     pub last_active: f64,
+    /// Retain addresses reported by a PD flush even on a never-observed
+    /// device. This clock only affects anonymous GC, never liveness or identity.
+    pub(super) last_nonempty_flush: f64,
     /// ARP liveness trail (strictly ARP-sourced observations; ND does not
     /// count). Silent field: changes never emit `LanDeviceChange`.
     pub arp_presence: ArpPresence,
@@ -199,9 +205,11 @@ impl LanDeviceEntry {
             enrolled_ipv6_suffix: None,
             ipv4: None,
             ipv4_source: None,
+            last_ipv4_observation: 0.0,
             ipv6_addrs: HashMap::new(),
             iface_name: None,
             last_active: now,
+            last_nonempty_flush: 0.0,
             arp_presence: ArpPresence::default(),
             arp_last_seen: None,
             dhcp_lease: None,
