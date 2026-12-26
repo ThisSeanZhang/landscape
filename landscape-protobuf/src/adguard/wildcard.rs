@@ -1,6 +1,7 @@
 //! Hostname patterns with `*`. They become regexes, so a list may only hold as
-//! many as the matcher can compile. Beyond that it loses all of its patterns
-//! rather than the whole key.
+//! many as the matcher can compile. Beyond that, blocking patterns are skipped
+//! to keep the rest of the key, while exceptions fail the import: without them
+//! the list would block names it allows.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -25,10 +26,7 @@ pub(super) struct Wildcard {
 
 impl WildcardSet {
     pub(super) fn insert(&mut self, full: bool, pattern: &str) {
-        // One more than allowed is enough to tell that the set is too large.
-        if self.0.len() <= MAX_WILDCARDS {
-            self.0.insert(Wildcard { pattern: pattern.to_string(), full });
-        }
+        self.0.insert(Wildcard { pattern: pattern.to_string(), full });
     }
 
     pub(super) fn contains(&self, full: bool, pattern: &str) -> bool {
@@ -39,20 +37,22 @@ impl WildcardSet {
         self.0.retain(|wildcard| !excluded.0.contains(wildcard));
     }
 
-    /// The patterns to import: all of them, or none if they do not compile.
-    pub(super) fn into_compilable(self) -> Vec<Wildcard> {
+    /// All patterns, or the reason why the matcher cannot take them.
+    pub(super) fn into_compilable(self) -> Result<Vec<Wildcard>, String> {
         let count = self.0.len();
-        if count <= MAX_WILDCARDS {
-            match RegexSet::new(self.0.iter().map(Wildcard::to_regex)) {
-                Ok(_) => return self.0.into_iter().collect(),
-                Err(error) => {
-                    tracing::warn!(count, %error, "skipped AdGuard wildcard rules");
-                }
-            }
-        } else {
-            tracing::warn!(limit = MAX_WILDCARDS, "skipped AdGuard wildcard rules: too many");
+        if count > MAX_WILDCARDS {
+            return Err(format!("{count} wildcards exceed the limit of {MAX_WILDCARDS}"));
         }
-        Vec::new()
+        RegexSet::new(self.0.iter().map(Wildcard::to_regex))
+            .map_err(|error| format!("{count} wildcards do not compile: {error}"))?;
+        Ok(self.0.into_iter().collect())
+    }
+
+    pub(super) fn into_compilable_or_skip(self) -> Vec<Wildcard> {
+        self.into_compilable().unwrap_or_else(|reason| {
+            tracing::warn!("skipped AdGuard wildcard rules: {reason}");
+            Vec::new()
+        })
     }
 }
 

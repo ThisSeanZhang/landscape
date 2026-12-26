@@ -208,7 +208,7 @@ pub fn parse_adguard_rules_with(
                 break;
             }
         }
-        (stream.seen, stream.wildcards.into_compilable(), stream.negative_rules)
+        (stream.seen, stream.wildcards.into_compilable_or_skip(), stream.negative_rules)
     };
     seen.into_rules_with_exceptions(&wildcards, &negative_rules, should_stop)
 }
@@ -277,10 +277,15 @@ where
         raw_exceptions.without(&disabled_exceptions)
     };
     wildcard_exceptions.remove_all(&disabled_wildcard_exceptions);
+    let wildcard_exceptions = wildcard_exceptions.into_compilable().map_err(|reason| {
+        GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
+            "adguard exceptions rejected: {reason}"
+        )))
+    })?;
     Ok(AdguardNegativeRules {
         exceptions,
         disabled,
-        wildcard_exceptions: wildcard_exceptions.into_compilable(),
+        wildcard_exceptions,
         disabled_wildcards,
     })
 }
@@ -406,7 +411,8 @@ impl<R: BufRead, F: Fn() -> bool> AdguardRuleStream<R, F> {
             if !self.read_candidates()? {
                 self.eof = true;
                 self.negative_rules.disabled = RuleSet::default();
-                self.compiled_wildcards = std::mem::take(&mut self.wildcards).into_compilable();
+                self.compiled_wildcards =
+                    std::mem::take(&mut self.wildcards).into_compilable_or_skip();
             }
         }
     }
@@ -1081,6 +1087,22 @@ sub.valid-example.com
             let (blocks, exceptions) = parse(&input);
             assert_eq!(blocks, ["Domain:plain.example.com"]);
             assert_eq!(exceptions, ["Domain:ok.plain.example.com"]);
+        }
+    }
+
+    #[test]
+    fn too_many_wildcard_exceptions_fail_the_import() {
+        use std::fmt::Write;
+
+        for (count, filler) in [(10_001, "*"), (5_000, "*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*")] {
+            let mut input = String::from("||example.org^\n");
+            for i in 0..count {
+                writeln!(input, "@@||ads{i}{filler}.example.org^").unwrap();
+            }
+            assert!(matches!(
+                parse_adguard_negative_rules(Cursor::new(&input), || false),
+                Err(GeoError::Service(GeoServiceError::RawDatReadFailed))
+            ));
         }
     }
 
