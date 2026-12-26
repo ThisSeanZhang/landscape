@@ -15,6 +15,8 @@ export default {
   "dns_service.config_source": "Failed to load DNS runtime configuration",
   "dns_domain.invalid": "Invalid domain name '{domain}'",
   "dns_rule.not_found": "DNS rule not found (ID: {0})",
+  "dns_rule.index_conflict":
+    "DNS rule priority {index} is already in use in flow {flow_id}. Choose a different priority. Disabled rules keep their priority.",
   "dns_rule.cannot_change_flow":
     "DNS rule '{0}' cannot be moved to another flow; delete it and create a new rule in the target flow instead",
   "dns_upstream.not_found": "DNS upstream config not found (ID: {0})",

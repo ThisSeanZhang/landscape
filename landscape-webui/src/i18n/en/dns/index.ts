@@ -12,8 +12,8 @@ export default {
     catch_all_alert_title: "Catch-all rule (matches all remaining domains)",
     catch_all_alert_desc:
       'This rule handles any domain not matched by earlier rules. To route specific domains separately, keep this catch-all rule unchanged and click "Add Rule" to create a new rule with a smaller priority number.',
-    priority_tie:
-      "An enabled rule already uses priority {index}. The UUID assigned on save will break the tie and may affect which rule matches.",
+    priority_in_use:
+      "Priority {index} is in use. Disabled rules keep their priority.",
     shadowed:
       "An enabled catch-all comes before this rule. Equal priorities are ordered by ascending UUID.",
     shadows_others:
@@ -44,8 +44,7 @@ export default {
     add_regex: "+Regex Match",
     add_source_rule: "Add a rule source",
     select_match_type: "Select match type",
-    invalid_priority:
-      "Enter a priority other than -1. Equal priorities are ordered by ascending rule UUID.",
+    invalid_priority: "Enter a whole number from 0 to 4294967295.",
     source_style_full: "Exact Match",
     source_style_domain: "Domain Match",
     source_style_regex: "Regex Match",
@@ -163,6 +162,13 @@ export default {
     export_clipboard: "Export Rules to Clipboard",
     import_clipboard: "Import Rules from Clipboard",
     confirm_import: "Confirm import from clipboard?",
+    invalid_import:
+      "Could not read a valid array of DNS rules from the clipboard.",
+    import_conflict:
+      "Priority {index} is in use or repeated in this batch. No rules were imported.",
+    import_success: "DNS rules imported.",
+    legacy_priorities:
+      "Existing rules share priorities ({indices}). Rules with the same priority match in ascending UUID order. Assign distinct priorities as you update them.",
     missing_catch_all_title: "No enabled catch-all DNS rule",
     missing_catch_all_desc:
       "This flow has no enabled catch-all rule, so domains not matched by existing rules will return empty responses (NODATA). Keep or add an enabled catch-all rule with a larger priority number (e.g. 10000).",

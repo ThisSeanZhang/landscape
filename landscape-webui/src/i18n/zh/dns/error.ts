@@ -15,6 +15,8 @@ export default {
   "dns_service.config_source": "DNS 运行时配置加载失败",
   "dns_domain.invalid": "无效的域名: '{domain}'",
   "dns_rule.not_found": "找不到 DNS 规则 (ID: {0})",
+  "dns_rule.index_conflict":
+    "流 {flow_id} 中的 DNS 规则优先级 {index} 已被占用。请选择其他优先级，停用的规则也会保留优先级。",
   "dns_rule.cannot_change_flow":
     "DNS 规则 '{0}' 不能移动到其他流；请在目标流中删除并新建规则",
   "dns_upstream.not_found": "找不到 DNS 上游配置 (ID: {0})",

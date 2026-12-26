@@ -77,7 +77,10 @@ async fn get_dns_rule(
     tag = "DNS Rules",
     summary = "Create DNS rules in bulk",
     request_body = Vec<DNSRuleConfig>,
-    responses((status = 200, description = "Success"))
+    responses(
+        (status = 200, description = "Success"),
+        (status = 409, description = "Priority already in use (dns_rule.index_conflict) or duplicate ID (config.conflict)")
+    )
 )]
 async fn add_many_dns_rules(
     State(state): State<LandscapeApp>,
@@ -93,7 +96,10 @@ async fn add_many_dns_rules(
     tag = "DNS Rules",
     summary = "Create a DNS rule",
     request_body = DNSRuleConfig,
-    responses((status = 200, description = "Success", body = CommonApiResp<DNSRuleConfig>))
+    responses(
+        (status = 200, description = "Success", body = CommonApiResp<DNSRuleConfig>),
+        (status = 409, description = "Priority already in use (dns_rule.index_conflict) or duplicate ID (config.conflict)")
+    )
 )]
 async fn add_dns_rules(
     State(state): State<LandscapeApp>,
@@ -110,7 +116,11 @@ async fn add_dns_rules(
     tag = "DNS Rules",
     summary = "Update a DNS rule",
     request_body = DNSRuleConfig,
-    responses((status = 200, description = "Success", body = CommonApiResp<DNSRuleConfig>))
+    responses(
+        (status = 200, description = "Success", body = CommonApiResp<DNSRuleConfig>),
+        (status = 400, description = "Cannot move a rule to another flow (dns_rule.cannot_change_flow)"),
+        (status = 409, description = "Priority already in use (dns_rule.index_conflict) or stale revision (config.conflict)")
+    )
 )]
 async fn update_dns_rule(
     State(state): State<LandscapeApp>,
@@ -145,6 +155,49 @@ async fn del_dns_rules(
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn conflicting_batch_returns_409_without_changing_rules_or_notifying_dns() {
+        use axum::{http::StatusCode, response::IntoResponse};
+        use landscape::dns::rule_service::DNSRuleService;
+        use landscape_database::provider::LandscapeDBServiceProvider;
+        use tokio::sync::mpsc;
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let (tx, mut events) = mpsc::channel(2);
+        let service = DNSRuleService::new(db, tx).await.unwrap();
+        let initial = service.list().await.unwrap();
+        let rule = |index| DNSRuleConfig { id: Uuid::new_v4(), index, ..initial[0].clone() };
+        for batch in [vec![rule(1), rule(10000)], vec![rule(1), rule(1)]] {
+            let index = batch[1].index;
+            let err = service.insert_many(batch).await.unwrap_err();
+            let response = crate::error::LandscapeApiError::from(err).into_response();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error_id"], "dns_rule.index_conflict");
+            assert_eq!(body["args"], serde_json::json!({ "flow_id": 0, "index": index }));
+            assert_eq!(
+                body["message"],
+                format!("DNS rule priority {index} is already in use in flow 0")
+            );
+            assert_eq!(
+                serde_json::json!(service.list().await.unwrap()),
+                serde_json::json!(initial)
+            );
+            assert!(matches!(events.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        }
+    }
+
+    #[test]
+    fn all_rule_writes_document_priority_conflicts() {
+        let (_, spec) = get_dns_rule_config_paths().split_for_parts();
+        let paths = serde_json::to_value(spec.paths).unwrap();
+        for (path, method) in [("/rules", "post"), ("/rules/batch", "post"), ("/rules/{id}", "put")]
+        {
+            assert!(paths[path][method]["responses"]["409"].is_object(), "{method} {path}");
+        }
+    }
 
     #[test]
     fn flow_rules_use_uuid_to_break_priority_ties() {

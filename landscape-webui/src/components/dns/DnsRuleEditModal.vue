@@ -4,15 +4,9 @@ import type {
   DNSRuleConfig,
   RuleSource,
 } from "@landscape-router/types/api/schemas";
-import {
-  getDnsRule,
-  getFlowDnsRules,
-  addDnsRules,
-  updateDnsRule,
-} from "@landscape-router/types/api/dns-rules/dns-rules";
+import { useDnsRuleDraft } from "@/composables/useDnsRuleDraft";
 import {
   cloneRuleSources,
-  createDnsRule,
   getCatchAllSaveWarningReason,
   isCatchAllDnsRule,
   resolveDnsRuleMatchMode,
@@ -51,12 +45,12 @@ const emit = defineEmits(["refresh"]);
 const show = defineModel<boolean>("show", { required: true });
 
 const origin_rule_json = ref<string>("");
-const rule = ref(createDnsRule());
+const { rule, currentFlowRules, priorityConflict, load, submit } =
+  useDnsRuleDraft(props);
 const matchMode = ref<DnsRuleMatchMode>("conditional");
 const originalMatchMode = ref<DnsRuleMatchMode>("conditional");
 const originallyCatchAll = ref(false);
 const draftSources = ref<RuleSource[]>([]);
-const currentFlowRules = ref<DNSRuleConfig[]>([]);
 const validationError = ref<DnsRuleValidationError | null>(null);
 
 const commit_spin = ref(false);
@@ -107,7 +101,13 @@ const filter_options = computed(() => [
 ]);
 
 const orderWarning = computed(() =>
-  getDnsRuleOrderWarning(rule.value, matchMode.value, currentFlowRules.value),
+  priorityConflict.value
+    ? null
+    : getDnsRuleOrderWarning(
+        rule.value,
+        matchMode.value,
+        currentFlowRules.value,
+      ),
 );
 
 function validationMessage(error: DnsRuleValidationError): string {
@@ -129,6 +129,15 @@ const activeValidationText = computed(() =>
   validationError.value ? validationMessage(validationError.value) : "",
 );
 
+const priorityFeedback = computed(() => {
+  if (priorityConflict.value) {
+    return t("dns.rule_edit.priority_in_use", { index: rule.value.index });
+  }
+  return validationError.value === "invalid_priority"
+    ? activeValidationText.value
+    : undefined;
+});
+
 watch(
   [
     () => rule.value.index,
@@ -145,35 +154,11 @@ watch(
 
 async function enter() {
   validationError.value = null;
-
-  if (props.flowRules) {
-    currentFlowRules.value = [...props.flowRules];
-  } else {
-    try {
-      currentFlowRules.value = await getFlowDnsRules(props.flow_id);
-    } catch {
-      currentFlowRules.value = [];
-    }
-  }
-
-  if (props.rule_id != null) {
-    const fetched = createDnsRule(await getDnsRule(props.rule_id));
-    const initialMode = resolveDnsRuleMatchMode(fetched, false);
-    rule.value = fetched;
-    matchMode.value = initialMode;
-    originalMatchMode.value = initialMode;
-    originallyCatchAll.value = isCatchAllDnsRule(fetched);
-    draftSources.value = cloneRuleSources(fetched.source);
-  } else {
-    const fresh = createDnsRule({
-      flow_id: props.flow_id,
-    });
-    rule.value = fresh;
-    matchMode.value = resolveDnsRuleMatchMode(fresh, true);
-    originalMatchMode.value = matchMode.value;
-    originallyCatchAll.value = false;
-    draftSources.value = [];
-  }
+  await load();
+  matchMode.value = resolveDnsRuleMatchMode(rule.value, !isEditing.value);
+  originalMatchMode.value = matchMode.value;
+  originallyCatchAll.value = isEditing.value && isCatchAllDnsRule(rule.value);
+  draftSources.value = cloneRuleSources(rule.value.source);
   origin_rule_json.value = JSON.stringify(rule.value);
 }
 
@@ -210,22 +195,17 @@ function confirmWarningContent(reason: CatchAllSaveWarningReason): string {
 async function submitRule(payload: DNSRuleConfig) {
   try {
     commit_spin.value = true;
-    if (props.rule_id) {
-      await updateDnsRule(props.rule_id, payload);
-    } else {
-      await addDnsRules(payload);
+    if (await submit(payload)) {
+      show.value = false;
+      emit("refresh");
     }
-    show.value = false;
-    emit("refresh");
-  } catch (e: any) {
-    // interceptor already shows error toast; e = { error_id, message, args }
   } finally {
     commit_spin.value = false;
   }
 }
 
 async function saveRule() {
-  if (commit_spin.value) return;
+  if (commit_spin.value || priorityConflict.value) return;
 
   const payload = buildPayload();
   const error = validateDnsRuleSource(payload, matchMode.value);
@@ -295,14 +275,8 @@ async function append_import_rules() {
         <n-form-item-gi
           :label="t('dns.rule_edit.priority')"
           :span="2"
-          :validation-status="
-            validationError === 'invalid_priority' ? 'error' : undefined
-          "
-          :feedback="
-            validationError === 'invalid_priority'
-              ? activeValidationText
-              : undefined
-          "
+          :validation-status="priorityFeedback ? 'error' : undefined"
+          :feedback="priorityFeedback"
         >
           <n-input-number v-model:value="rule.index" clearable />
         </n-form-item-gi>
@@ -441,7 +415,7 @@ async function append_import_rules() {
         <n-button
           :loading="commit_spin"
           @click="saveRule"
-          :disabled="isEditing && !isModified"
+          :disabled="priorityConflict || (isEditing && !isModified)"
         >
           {{ t("common.save") }}
         </n-button>

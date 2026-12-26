@@ -12,7 +12,9 @@ import {
   compareDnsRules,
   createDnsRule,
   getCatchAllSaveWarningReason,
+  hasDnsRuleIndexConflict,
   isCatchAllDnsRule,
+  prepareDnsRuleImport,
   resolveDnsRuleMatchMode,
   validateDnsRuleSource,
   getDnsRuleOrderWarning,
@@ -330,6 +332,89 @@ describe("analyzeFlowDnsRules", () => {
   });
 });
 
+describe("DNS rule priorities", () => {
+  const original = makeRule({ index: 0 });
+  const disabled = makeRule({
+    id: "disabled",
+    index: 0,
+    enable: false,
+    source: [],
+  });
+  const occupied = makeRule({ id: "other", index: 10000 });
+  const rules = [original, disabled, occupied];
+
+  it("reserves disabled priorities only in the target flow", () => {
+    const draft = makeRule({ id: undefined, index: 0, enable: false });
+    expect(hasDnsRuleIndexConflict(draft, [disabled])).toBe(true);
+    expect(hasDnsRuleIndexConflict({ ...draft, flow_id: 7 }, rules)).toBe(
+      false,
+    );
+    expect(hasDnsRuleIndexConflict(original, rules)).toBe(true);
+  });
+
+  it("allows only the original rule at its original position", () => {
+    const draft = { ...original, index: 10000 };
+    expect(hasDnsRuleIndexConflict(draft, rules, original)).toBe(true);
+    draft.index = 1;
+    expect(hasDnsRuleIndexConflict(draft, rules, original)).toBe(false);
+    draft.index = 0;
+    expect(hasDnsRuleIndexConflict(draft, rules, original)).toBe(false);
+    expect(hasDnsRuleIndexConflict(disabled, rules, original)).toBe(true);
+    expect(
+      hasDnsRuleIndexConflict(
+        { ...draft, flow_id: 7 },
+        [{ ...disabled, flow_id: 7 }],
+        original,
+      ),
+    ).toBe(true);
+  });
+
+  it("lists legacy duplicates once, including disabled rules, without changing catch-all analysis", () => {
+    const analysis = analyzeFlowDnsRules([
+      occupied,
+      { ...occupied, id: "another" },
+      disabled,
+      original,
+      { ...disabled, id: "third" },
+    ]);
+    expect(analysis.duplicatePriorities).toEqual([0, 10000]);
+    expect(analysis.missingEnabledCatchAll).toBe(true);
+    expect(analysis.shadowedRuleIds.size).toBe(0);
+  });
+
+  it("rejects the entire clipboard batch on a conflict after remapping flows", () => {
+    const first = makeRule({ flow_id: 7, index: 42 });
+    for (const index of [0, 42]) {
+      const second = makeRule({ flow_id: 8, index, enable: false });
+      expect(prepareDnsRuleImport([first, second], 0, [disabled])).toEqual({
+        error: "index_conflict",
+        index,
+      });
+    }
+    expect(first.flow_id).toBe(7);
+  });
+
+  it("imports free priorities despite unrelated legacy duplicates", () => {
+    const rule = makeRule({ flow_id: 7, id: undefined, index: 0xffff_ffff });
+    expect(prepareDnsRuleImport([rule], 0, [...rules, rule])).toEqual({
+      rules: [{ ...rule, flow_id: 0 }],
+    });
+  });
+
+  it("rejects malformed batches and priorities outside u32", () => {
+    for (const input of [null, {}, [], [null], [original, { index: 1 }]]) {
+      expect(prepareDnsRuleImport(input, 0, [])).toEqual({ error: "invalid" });
+    }
+    for (const index of [-2, 0.5, 0x1_0000_0000]) {
+      const rule = makeRule({ index });
+      expect(validateDnsRuleSource(rule, "conditional")).toBe(
+        "invalid_priority",
+      );
+      expect(prepareDnsRuleImport([rule], 0, [])).toEqual({ error: "invalid" });
+    }
+  });
+});
+
 describe("DNS rules with equal priority", () => {
   const smaller = "0195be11-257b-7001-8cc8-39a04a4e3012";
   const larger = "0195be11-257b-7001-9c24-1b71dbe6c98b";
@@ -367,15 +452,11 @@ describe("DNS rules with equal priority", () => {
     },
   );
 
-  it("warns of an uncertain order before an ID has been assigned", () => {
+  it("keeps priority conflicts separate from catch-all order warnings", () => {
     const draft = makeRule({ id: undefined, index: 10000 });
     const other = makeRule({ id: smaller, index: 10000, source: [] });
-    expect(getDnsRuleOrderWarning(draft, "catch_all", [other])).toBe(
-      "priority_tie",
-    );
-    expect(getDnsRuleOrderWarning(draft, "conditional", [other])).toBe(
-      "priority_tie",
-    );
+    expect(getDnsRuleOrderWarning(draft, "catch_all", [other])).toBeNull();
+    expect(getDnsRuleOrderWarning(draft, "conditional", [other])).toBeNull();
     expect(
       getDnsRuleOrderWarning(draft, "catch_all", [{ ...other, enable: false }]),
     ).toBeNull();

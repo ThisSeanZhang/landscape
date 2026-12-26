@@ -153,6 +153,9 @@ pub enum DnsRuleConfigError {
     )]
     #[api_error(id = "dns_rule.cannot_change_flow", status = 400)]
     CannotChangeFlow(ConfigId),
+    #[error("DNS rule priority {index} is already in use in flow {flow_id}")]
+    #[api_error(id = "dns_rule.index_conflict", status = 409)]
+    IndexConflict { flow_id: FlowId, index: u32 },
 }
 
 /// Application-layer DNS rule error.

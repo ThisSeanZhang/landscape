@@ -12,8 +12,7 @@ export default {
     catch_all_alert_title: "兜底规则（匹配全部未命中域名）",
     catch_all_alert_desc:
       "此规则匹配前面所有规则未命中的域名。如需为特定域名单独分流，请保持此兜底规则不变，改为点击“增加规则”新建一条优先级数值更小的规则。",
-    priority_tie:
-      "已有启用的规则使用优先级 {index}。保存时分配的 UUID 将决定同优先级规则的匹配顺序，可能影响匹配结果。",
+    priority_in_use: "优先级 {index} 已被占用，停用的规则也会保留优先级。",
     shadowed: "已有兜底规则排在这条规则之前。优先级相同时按 UUID 升序匹配。",
     shadows_others:
       "这条兜底规则会先于部分启用的规则匹配。要让它最后生效，请设置比其他规则更大的优先级数值。",
@@ -42,8 +41,7 @@ export default {
     add_regex: "+正则匹配",
     add_source_rule: "增加一条规则来源",
     select_match_type: "选择匹配方式",
-    invalid_priority:
-      "请填写优先级，不能为 -1。优先级相同时按规则 UUID 升序匹配。",
+    invalid_priority: "请输入 0 到 4294967295 之间的整数。",
     source_style_full: "精确匹配",
     source_style_domain: "域名匹配",
     source_style_regex: "正则匹配",
@@ -158,6 +156,12 @@ export default {
     export_clipboard: "导出规则至剪贴板",
     import_clipboard: "从剪贴板导入规则",
     confirm_import: "确定从剪贴板导入吗?",
+    invalid_import: "无法从剪贴板读取有效的 DNS 规则数组。",
+    import_conflict:
+      "优先级 {index} 已被占用或在本批规则中重复，本次未导入任何规则。",
+    import_success: "DNS 规则已导入。",
+    legacy_priorities:
+      "存在重复优先级的历史规则（{indices}）。相同优先级的规则按 UUID 升序匹配，建议逐步调整为不同优先级。",
     missing_catch_all_title: "缺少启用中的兜底 DNS 规则",
     missing_catch_all_desc:
       "当前流没有任何启用中的兜底规则，未命中现有规则的域名将返回空记录（NODATA）。请保留或新建一条优先级数值较大（例如 10000）的兜底规则。",

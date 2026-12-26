@@ -21,6 +21,7 @@ export type CatchAllSaveWarningReason =
 
 export interface FlowDnsRuleAnalysis {
   hasRules: boolean;
+  duplicatePriorities: number[];
   enabledCatchAllRules: DNSRuleConfig[];
   missingEnabledCatchAll: boolean;
   shadowedRuleIds: Set<string>;
@@ -125,16 +126,77 @@ export function cloneRuleSources(sources: RuleSource[]): RuleSource[] {
   return sources.map((item) => ({ ...item }));
 }
 
+function isValidDnsRuleIndex(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 0xffff_ffff
+  );
+}
+
+export type DnsRulePosition = Pick<DNSRuleConfig, "id" | "flow_id" | "index">;
+
+export function hasDnsRuleIndexConflict(
+  rule: DnsRulePosition,
+  flowRules: DNSRuleConfig[],
+  original?: DnsRulePosition,
+): boolean {
+  if (
+    original?.id &&
+    rule.id === original.id &&
+    rule.flow_id === original.flow_id &&
+    rule.index === original.index
+  ) {
+    return false;
+  }
+  return flowRules.some(
+    (other) => other.flow_id === rule.flow_id && other.index === rule.index,
+  );
+}
+
+export function prepareDnsRuleImport(
+  value: unknown,
+  flowId: number,
+  existing: DNSRuleConfig[],
+):
+  | { rules: DNSRuleConfig[] }
+  | { error: "invalid" }
+  | { error: "index_conflict"; index: number } {
+  if (
+    !Array.isArray(value) ||
+    !value.length ||
+    !value.every(
+      (rule) =>
+        rule != null &&
+        typeof rule === "object" &&
+        isValidDnsRuleIndex(rule.index) &&
+        typeof rule.name === "string" &&
+        typeof rule.enable === "boolean" &&
+        typeof rule.upstream_id === "string" &&
+        (rule.source === undefined || Array.isArray(rule.source)),
+    )
+  ) {
+    return { error: "invalid" };
+  }
+  const rules = value.map((rule) => ({ ...rule, flow_id: flowId }));
+  const taken = new Set(
+    existing
+      .filter((rule) => rule.flow_id === flowId)
+      .map((rule) => rule.index),
+  );
+  for (const { index } of rules) {
+    if (taken.has(index)) return { error: "index_conflict", index };
+    taken.add(index);
+  }
+  return { rules };
+}
+
 export function validateDnsRuleSource(
   rule: Pick<DNSRuleConfig, "index" | "upstream_id" | "source">,
   matchMode: DnsRuleMatchMode,
 ): DnsRuleValidationError | null {
-  if (
-    rule.index == null ||
-    typeof rule.index !== "number" ||
-    Number.isNaN(rule.index) ||
-    rule.index === -1
-  ) {
+  if (!isValidDnsRuleIndex(rule.index)) {
     return "invalid_priority";
   }
 
@@ -185,6 +247,12 @@ export function analyzeFlowDnsRules(
   rules: DNSRuleConfig[],
 ): FlowDnsRuleAnalysis {
   const hasRules = rules.length > 0;
+  const priorities = new Set<number>();
+  const duplicates = new Set<number>();
+  for (const { index } of rules) {
+    if (priorities.has(index)) duplicates.add(index);
+    priorities.add(index);
+  }
   const enabledCatchAllRules = rules
     .filter((rule) => rule.enable && isCatchAllDnsRule(rule))
     .sort(compareDnsRules);
@@ -209,6 +277,7 @@ export function analyzeFlowDnsRules(
 
   return {
     hasRules,
+    duplicatePriorities: [...duplicates].sort((a, b) => a - b),
     enabledCatchAllRules,
     missingEnabledCatchAll,
     shadowedRuleIds,
@@ -220,8 +289,8 @@ export function getDnsRuleOrderWarning(
   rule: Pick<DNSRuleConfig, "id" | "index" | "enable">,
   matchMode: DnsRuleMatchMode,
   flowRules: DNSRuleConfig[],
-): "priority_tie" | "shadowed" | "shadows_others" | null {
-  if (!rule.enable || !Number.isFinite(rule.index) || rule.index === -1) {
+): "shadowed" | "shadows_others" | null {
+  if (!rule.enable || !isValidDnsRuleIndex(rule.index)) {
     return null;
   }
 
@@ -234,10 +303,6 @@ export function getDnsRuleOrderWarning(
     )
   ) {
     return "shadowed";
-  }
-  // New rules get their UUID on save. A tie alone cannot predict the winner.
-  if (!rule.id && others.some((other) => other.index === rule.index)) {
-    return "priority_tie";
   }
   if (
     matchMode === "catch_all" &&
