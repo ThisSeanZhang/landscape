@@ -1,10 +1,12 @@
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use hickory_proto::rr::{
     RData, Record, RecordType,
-    rdata::{A, AAAA},
+    rdata::{
+        A, AAAA, HTTPS,
+        svcb::{SVCB, SvcParamKey, SvcParamValue},
+    },
 };
 use uuid::Uuid;
 
@@ -41,7 +43,7 @@ pub struct DNSRedirectRuntime {
     pub redirect_id: Option<Uuid>,
     pub dynamic_redirect_source: Option<String>,
     pub answer_mode: DnsRedirectAnswerMode,
-    matcher: RuntimeRuleMatcher,
+    pub(super) matcher: RuntimeRuleMatcher,
     result_info: Vec<IpAddr>,
     ttl_secs: u32,
     block_metadata_queries: bool,
@@ -87,21 +89,23 @@ impl DNSRedirectRuntime {
         query_type: RecordType,
         addrs: &[IpAddr],
     ) -> Vec<Record> {
-        let owner = domain.as_dns_name().clone();
-        let mut result = vec![];
-        for ip in addrs {
-            let rdata_ip = match (ip, &query_type) {
-                (IpAddr::V4(ip), RecordType::A) => Some(RData::A(A(*ip))),
-                (IpAddr::V6(ip), RecordType::AAAA) => Some(RData::AAAA(AAAA(*ip))),
-                _ => None,
+        let matching = addrs.iter().filter(|ip| Self::answers_type(ip, query_type));
+        let mut records = Vec::with_capacity(matching.clone().count());
+        for ip in matching {
+            let data = match ip {
+                IpAddr::V4(ip) => RData::A(A(*ip)),
+                IpAddr::V6(ip) => RData::AAAA(AAAA(*ip)),
             };
-
-            if let Some(rdata) = rdata_ip {
-                result.push(Record::from_rdata(owner.clone(), self.ttl_secs, rdata));
-            }
+            records.push(Record::from_rdata(domain.as_dns_name().clone(), self.ttl_secs, data));
         }
+        records
+    }
 
-        result
+    pub(super) fn answers_type(ip: &IpAddr, query_type: RecordType) -> bool {
+        matches!(
+            (ip, query_type),
+            (IpAddr::V4(_), RecordType::A) | (IpAddr::V6(_), RecordType::AAAA)
+        )
     }
 
     pub fn is_block(&self) -> bool {
@@ -131,7 +135,7 @@ pub struct ResolveRuleParams {
 
 #[derive(Debug)]
 pub struct DNSResolveRuntime {
-    matcher: RuntimeRuleMatcher,
+    pub(super) matcher: RuntimeRuleMatcher,
     rule_id: Uuid,
     order: u32,
     filter: FilterResult,
@@ -140,32 +144,6 @@ pub struct DNSResolveRuntime {
     resolver: Arc<PooledResolver>,
 
     enable_ip_validation: bool,
-    failure_log: FailureLog,
-}
-
-/// An unreachable upstream fails every query, so each rule logs at most one
-/// failure per interval.
-const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(10);
-
-#[derive(Debug, Default)]
-struct FailureLog {
-    /// Time of the last logged failure and the failures skipped since.
-    state: Mutex<(Option<Instant>, u64)>,
-}
-
-impl FailureLog {
-    /// Whether to log a failure happening `now`; returns the number skipped
-    /// since the previous logged one.
-    fn admit(&self, now: Instant) -> Option<u64> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (last, suppressed) = &mut *state;
-        if last.is_some_and(|last| now.duration_since(last) < FAILURE_LOG_INTERVAL) {
-            *suppressed += 1;
-            return None;
-        }
-        *last = Some(now);
-        Some(std::mem::take(suppressed))
-    }
 }
 
 impl DNSResolveRuntime {
@@ -201,7 +179,6 @@ impl DNSResolveRuntime {
             resolver,
             mark,
             enable_ip_validation,
-            failure_log: FailureLog::default(),
         })
     }
 
@@ -250,7 +227,7 @@ impl DNSResolveRuntime {
         {
             return Err(DnsServiceError::Protocol(answer.response_code));
         }
-        Ok(self.validate_answer(answer).records)
+        Ok(self.validate_answer(answer, query_type).records)
     }
 
     pub(crate) async fn lookup_answer(
@@ -258,7 +235,9 @@ impl DNSResolveRuntime {
         domain: &ParsedDomain,
         query_type: RecordType,
     ) -> DnsResult<DnsAnswer> {
-        self.query_upstream(domain, query_type).await.map(|answer| self.validate_answer(answer))
+        self.query_upstream(domain, query_type)
+            .await
+            .map(|answer| self.validate_answer(answer, query_type))
     }
 
     async fn query_upstream(
@@ -270,23 +249,58 @@ impl DNSResolveRuntime {
             if matches!(err, hickory_resolver::net::NetError::Timeout) {
                 return DnsServiceError::Timeout;
             }
-            if let Some(suppressed) = self.failure_log.admit(Instant::now()) {
-                tracing::error!(flow_id = self.flow_id, rule_id = %self.rule_id, domain = %domain.raw(), %err, suppressed, "DNS resolution failed");
-            }
+            tracing::error!(flow_id = self.flow_id, rule_id = %self.rule_id, domain = %domain.raw(), %err, "DNS resolution failed");
             DnsServiceError::Internal
         })
     }
 
-    fn validate_answer(&self, mut answer: DnsAnswer) -> DnsAnswer {
+    fn validate_answer(&self, mut answer: DnsAnswer, query_type: RecordType) -> DnsAnswer {
         if self.enable_ip_validation {
-            answer.records.retain(|record| match &record.data {
+            answer.retain_records(query_type, |record| match &mut record.data {
                 RData::A(A(ipv4)) => is_global_ipv4(ipv4),
                 RData::AAAA(AAAA(ipv6)) => is_global_ipv6(ipv6),
+                RData::HTTPS(HTTPS(svcb)) | RData::SVCB(svcb) => retain_global_hints(svcb),
                 _ => true,
             });
         }
         answer
     }
+}
+
+/// Clients may connect to address hints without an A/AAAA lookup.
+fn retain_global_hints(svcb: &mut SVCB) -> bool {
+    retain_hints(svcb, |value| match value {
+        SvcParamValue::Ipv4Hint(hint) => {
+            hint.0.retain(|A(ip)| is_global_ipv4(ip));
+            !hint.0.is_empty()
+        }
+        SvcParamValue::Ipv6Hint(hint) => {
+            hint.0.retain(|AAAA(ip)| is_global_ipv6(ip));
+            !hint.0.is_empty()
+        }
+        _ => true,
+    })
+}
+
+/// RFC 9460 §§2.4.2 and 8: each ServiceMode binding must still provide its
+/// mandatory hints. AliasMode parameters have no effect on the alias.
+pub(super) fn retain_hints(
+    svcb: &mut SVCB,
+    mut keep: impl FnMut(&mut SvcParamValue) -> bool,
+) -> bool {
+    svcb.svc_params.retain_mut(|(_, value)| keep(value));
+    if svcb.svc_priority == 0 {
+        return true;
+    }
+    let Some(mandatory) = svcb.svc_params.iter().find_map(|(_, value)| match value {
+        SvcParamValue::Mandatory(keys) => Some(&keys.0),
+        _ => None,
+    }) else {
+        return true;
+    };
+    [SvcParamKey::Ipv4Hint, SvcParamKey::Ipv6Hint]
+        .iter()
+        .all(|hint| !mandatory.contains(hint) || svcb.svc_params.iter().any(|(key, _)| key == hint))
 }
 
 // Copy from unstable feature
@@ -350,14 +364,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repeated_failures_are_logged_once_per_interval() {
-        let log = FailureLog::default();
-        let start = Instant::now();
-        assert_eq!(log.admit(start), Some(0));
-        assert_eq!(log.admit(start), None);
-        assert_eq!(log.admit(start + FAILURE_LOG_INTERVAL / 2), None);
-        assert_eq!(log.admit(start + FAILURE_LOG_INTERVAL), Some(2));
-        assert_eq!(log.admit(start + FAILURE_LOG_INTERVAL * 2), Some(0));
+    fn address_hints_are_validated_like_addresses() {
+        use hickory_proto::rr::{
+            Name,
+            rdata::svcb::{IpHint, SvcParamKey},
+        };
+        let v4 = |ips: &[[u8; 4]]| {
+            let ips = ips.iter().map(|ip| A(Ipv4Addr::from(*ip))).collect();
+            (SvcParamKey::Ipv4Hint, SvcParamValue::Ipv4Hint(IpHint(ips)))
+        };
+        let v6 = |ip: &str| {
+            let ips = vec![AAAA(ip.parse().unwrap())];
+            (SvcParamKey::Ipv6Hint, SvcParamValue::Ipv6Hint(IpHint(ips)))
+        };
+        let mut svcb =
+            SVCB::new(1, Name::root(), vec![v4(&[[192, 168, 1, 1], [1, 1, 1, 1]]), v6("fd00::1")]);
+        assert!(retain_global_hints(&mut svcb));
+        assert_eq!(svcb.svc_params, vec![v4(&[[1, 1, 1, 1]])]);
+    }
+
+    #[test]
+    fn mandatory_hint_can_lose_some_but_not_all_addresses() {
+        let binding = |text| {
+            let RData::SVCB(svcb) = RData::try_from_str(RecordType::SVCB, text).unwrap() else {
+                unreachable!()
+            };
+            svcb
+        };
+        let mut mixed =
+            binding("1 . mandatory=ipv4hint ipv4hint=10.0.0.1,1.1.1.1 ipv6hint=fd00::1");
+        assert!(retain_global_hints(&mut mixed));
+        assert_eq!(mixed, binding("1 . mandatory=ipv4hint ipv4hint=1.1.1.1"));
+
+        let mut required =
+            binding("1 . mandatory=port,ipv6hint port=443 ipv4hint=1.1.1.1 ipv6hint=fd00::1");
+        assert!(!retain_global_hints(&mut required));
+
+        let mut alias = binding("0 target.example. mandatory=ipv4hint ipv4hint=10.0.0.1");
+        assert!(retain_global_hints(&mut alias));
+        assert_eq!(alias, binding("0 target.example. mandatory=ipv4hint"));
     }
 
     #[test]

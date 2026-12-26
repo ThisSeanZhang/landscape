@@ -7,7 +7,7 @@ use std::fmt;
 use crate::database::FlowId;
 use crate::domain::flow::config::FlowBalanceMode;
 
-use super::{LanRouteInfo, RouteTargetInfo, WanRouteTarget};
+use super::{LanRouteInfo, RouteTargetInfo, RouteTargetKind, WanRouteTarget};
 
 /// Dataplane view of one weighted WAN candidate. The address family is
 /// carried by the containing [`WanTargetBatch`] list (v4 vs. v6); diagnostic
@@ -17,7 +17,7 @@ pub struct WanTargetCandidate {
     pub ifindex: u32,
     pub link_chain_id: u16,
     pub has_mac: bool,
-    pub is_docker: bool,
+    pub kind: RouteTargetKind,
     pub weight: u32,
 }
 
@@ -27,7 +27,7 @@ impl WanTargetCandidate {
             ifindex: target.info.ifindex,
             link_chain_id: target.link_chain_id,
             has_mac: target.info.mac.is_some(),
-            is_docker: target.info.is_docker,
+            kind: target.info.kind,
             weight,
         }
     }

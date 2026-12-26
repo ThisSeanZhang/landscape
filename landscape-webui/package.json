@@ -37,7 +37,9 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
-    "@scalar/api-reference": "^1.63.0",
+    "@scalar/api-reference": "1.73.1",
+    "@scalar/components": "0.31.0",
+    "@scalar/use-hooks": "0.4.19",
     "@types/netmask": "^2.0.6",
     "@types/node": "^26.1.2",
     "@vitejs/plugin-basic-ssl": "^2.3.0",

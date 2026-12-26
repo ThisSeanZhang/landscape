@@ -30,7 +30,6 @@ chrono = { workspace = true }
 colored = { workspace = true }
 jsonwebtoken = { workspace = true }
 once_cell = { workspace = true }
-subtle = { workspace = true }
 
 tokio = { workspace = true, features = ["full"] }
 clap = { workspace = true }
@@ -65,7 +64,7 @@ rand = { workspace = true }
 
 utoipa = { workspace = true }
 utoipa-axum = { workspace = true }
-utoipa-scalar = { workspace = true }
+yaml_serde = { workspace = true }
 
 # logs
 tracing = { workspace = true }

@@ -43,6 +43,7 @@ pub fn get_geo_ip_config_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/ips/tasks",
     tag = "Geo IPs",
+    summary = "List active GeoIP refresh tasks",
     responses((status = 200, description = "In-flight geo ip refresh task progress", body = CommonApiResp<Vec<GeoTaskProgress>>))
 )]
 async fn get_geo_ip_tasks(
@@ -55,6 +56,7 @@ async fn get_geo_ip_tasks(
     post,
     path = "/ips/{id}/cancel",
     tag = "Geo IPs",
+    summary = "Cancel a GeoIP refresh task",
     params(("id" = Uuid, Path, description = "Geo IP source config ID")),
     responses(
         (status = 200, description = "Cancel requested; false when no in-flight task", body = CommonApiResp<bool>)
@@ -71,6 +73,7 @@ async fn cancel_geo_ip_task(
     get,
     path = "/ips/cache/lookup",
     tag = "Geo IPs",
+    summary = "Find GeoIP groups matching an IP address",
     params(("ip" = String, Query, description = "IP address to reverse lookup")),
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<GeoIpLookupResult>>))
 )]
@@ -85,6 +88,7 @@ async fn lookup_geo_ip_address(
     get,
     path = "/ips/cache/detail",
     tag = "Geo IPs",
+    summary = "Get a cached GeoIP group",
     params(
         ("name" = String, Query, description = "Geo file name"),
         ("key" = String, Query, description = "Geo cache key")
@@ -110,6 +114,7 @@ async fn get_geo_ip_cache_detail(
     get,
     path = "/ips/cache/search",
     tag = "Geo IPs",
+    summary = "Search cached GeoIP groups",
     params(
         ("name" = Option<String>, Query, description = "Filter by name"),
         ("key" = Option<String>, Query, description = "Filter by key"),
@@ -129,6 +134,7 @@ async fn search_geo_ip_cache(
     get,
     path = "/ips/cache",
     tag = "Geo IPs",
+    summary = "List cached GeoIP group keys",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<GeoFileCacheKey>>))
 )]
 async fn get_geo_ip_cache(
@@ -142,6 +148,7 @@ async fn get_geo_ip_cache(
     post,
     path = "/ips/cache",
     tag = "Geo IPs",
+    summary = "Refresh the GeoIP cache",
     responses((status = 200, description = "Success"))
 )]
 async fn refresh_geo_ip_cache(State(state): State<LandscapeApp>) -> LandscapeApiResult<()> {
@@ -153,6 +160,7 @@ async fn refresh_geo_ip_cache(State(state): State<LandscapeApp>) -> LandscapeApi
     post,
     path = "/ips/{name}/refresh",
     tag = "Geo IPs",
+    summary = "Refresh a GeoIP source by name",
     params(("name" = String, Path, description = "Geo IP config name")),
     responses(
         (status = 200, description = "Refresh triggered; poll /ips/tasks for progress"),
@@ -171,6 +179,7 @@ async fn refresh_geo_ip_config_by_name(
     get,
     path = "/ips",
     tag = "Geo IPs",
+    summary = "List GeoIP sources",
     params(
         ("name" = Option<String>, Query, description = "Filter by name")
     ),
@@ -188,6 +197,7 @@ async fn get_geo_ips(
     get,
     path = "/ips/{id}",
     tag = "Geo IPs",
+    summary = "Get a GeoIP source",
     params(("id" = Uuid, Path, description = "Geo IP rule ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<GeoIpSourceConfig>),
@@ -205,6 +215,7 @@ async fn get_geo_ip_rule(
     post,
     path = "/ips",
     tag = "Geo IPs",
+    summary = "Add a GeoIP source",
     request_body = GeoIpSourceConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<GeoIpSourceConfig>))
 )]
@@ -221,6 +232,7 @@ async fn add_geo_ip(
     path = "/ips/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "Geo IPs",
+    summary = "Update a GeoIP source",
     request_body = GeoIpSourceConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<GeoIpSourceConfig>))
 )]
@@ -238,6 +250,7 @@ async fn update_geo_ip(
     post,
     path = "/ips/batch",
     tag = "Geo IPs",
+    summary = "Add GeoIP sources in bulk",
     request_body = Vec<GeoIpSourceConfig>,
     responses((status = 200, description = "Success"))
 )]
@@ -253,6 +266,7 @@ async fn add_many_geo_ips(
     delete,
     path = "/ips/{id}",
     tag = "Geo IPs",
+    summary = "Delete a GeoIP source",
     params(("id" = Uuid, Path, description = "Geo IP rule ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]
@@ -268,6 +282,7 @@ async fn del_geo_ip(
     get,
     path = "/ips/{id}/dat",
     tag = "Geo IPs",
+    summary = "Download the original GeoIP data file",
     params(("id" = Uuid, Path, description = "Geo IP rule ID")),
     responses(
         (status = 200, description = "Raw source file bytes (fetch stage output)", content_type = "application/octet-stream"),
@@ -291,6 +306,7 @@ async fn download_geo_ip_dat(
     get,
     path = "/ips/{id}/snapshot",
     tag = "Geo IPs",
+    summary = "Download a GeoIP snapshot",
     params(("id" = Uuid, Path, description = "Geo IP source config ID")),
     responses(
         (status = 200, description = "Transformed geo IP snapshot", content_type = "application/octet-stream"),
@@ -322,6 +338,7 @@ async fn download_geo_ip_snapshot(
     post,
     path = "/ips/{name}/update_by_upload",
     tag = "Geo IPs",
+    summary = "Upload data for a GeoIP source",
     operation_id = "update_geo_ip_by_upload",
     params(("name" = String, Path, description = "Geo IP config name")),
     request_body(content = inline(UploadFileForm), content_type = "multipart/form-data"),

@@ -52,6 +52,9 @@ export default defineConfig({
   },
   build: {
     chunkSizeWarningLimit: 5000,
+    rolldownOptions: {
+      input: ["index.html", "docs/index.html"],
+    },
   },
   server: {
     host: dev_host,

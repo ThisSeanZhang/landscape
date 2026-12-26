@@ -22,6 +22,7 @@ pub fn get_dns_redirect_config_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/redirects",
     tag = "DNS Redirects",
+    summary = "List DNS redirects",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<DNSRedirectRule>>))
 )]
 async fn get_dns_redirects(
@@ -35,6 +36,7 @@ async fn get_dns_redirects(
     get,
     path = "/redirects/{id}",
     tag = "DNS Redirects",
+    summary = "Get a DNS redirect",
     params(("id" = Uuid, Path, description = "DNS redirect rule ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<DNSRedirectRule>),
@@ -52,6 +54,7 @@ async fn get_dns_redirect(
     post,
     path = "/redirects/batch",
     tag = "DNS Redirects",
+    summary = "Create DNS redirects in bulk",
     request_body = Vec<DNSRedirectRule>,
     responses((status = 200, description = "Success"))
 )]
@@ -67,6 +70,7 @@ async fn add_many_dns_redirects(
     get,
     path = "/redirects/dynamic",
     tag = "DNS Redirects",
+    summary = "List dynamic DNS redirects",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<DynamicDnsRedirectBatch>>))
 )]
 async fn get_dynamic_dns_redirects(
@@ -80,6 +84,7 @@ async fn get_dynamic_dns_redirects(
     post,
     path = "/redirects/dynamic",
     tag = "DNS Redirects",
+    summary = "Set a batch of dynamic DNS redirects",
     request_body = DynamicDnsRedirectBatch,
     responses((status = 200, description = "Success", body = CommonApiResp<DynamicDnsRedirectBatch>))
 )]
@@ -95,6 +100,7 @@ async fn set_dynamic_dns_redirect_batch(
     post,
     path = "/redirects",
     tag = "DNS Redirects",
+    summary = "Create a DNS redirect",
     request_body = DNSRedirectRule,
     responses((status = 200, description = "Success", body = CommonApiResp<DNSRedirectRule>))
 )]
@@ -111,6 +117,7 @@ async fn add_dns_redirects(
     path = "/redirects/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "DNS Redirects",
+    summary = "Update a DNS redirect",
     request_body = DNSRedirectRule,
     responses((status = 200, description = "Success", body = CommonApiResp<DNSRedirectRule>))
 )]
@@ -128,6 +135,7 @@ async fn update_dns_redirect(
     delete,
     path = "/redirects/{id}",
     tag = "DNS Redirects",
+    summary = "Delete a DNS redirect",
     params(("id" = Uuid, Path, description = "DNS redirect rule ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]

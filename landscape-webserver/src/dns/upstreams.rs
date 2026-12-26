@@ -21,6 +21,7 @@ pub fn get_dns_upstream_config_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/upstreams",
     tag = "DNS Upstreams",
+    summary = "List upstream DNS servers",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<DnsUpstreamConfig>>))
 )]
 async fn get_dns_upstreams(
@@ -34,6 +35,7 @@ async fn get_dns_upstreams(
     get,
     path = "/upstreams/{id}",
     tag = "DNS Upstreams",
+    summary = "Get an upstream DNS server",
     params(("id" = Uuid, Path, description = "DNS upstream config ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<DnsUpstreamConfig>),
@@ -51,6 +53,7 @@ async fn get_dns_upstream(
     post,
     path = "/upstreams/batch",
     tag = "DNS Upstreams",
+    summary = "Add upstream DNS servers in bulk",
     request_body = Vec<DnsUpstreamConfig>,
     responses((status = 200, description = "Success"))
 )]
@@ -66,6 +69,7 @@ async fn add_many_dns_upstreams(
     post,
     path = "/upstreams",
     tag = "DNS Upstreams",
+    summary = "Add an upstream DNS server",
     request_body = DnsUpstreamConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<DnsUpstreamConfig>))
 )]
@@ -82,6 +86,7 @@ async fn add_dns_upstream(
     path = "/upstreams/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "DNS Upstreams",
+    summary = "Update an upstream DNS server",
     request_body = DnsUpstreamConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<DnsUpstreamConfig>))
 )]
@@ -99,6 +104,7 @@ async fn update_dns_upstream(
     delete,
     path = "/upstreams/{id}",
     tag = "DNS Upstreams",
+    summary = "Remove an upstream DNS server",
     params(("id" = Uuid, Path, description = "DNS upstream config ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]

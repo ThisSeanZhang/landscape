@@ -197,6 +197,8 @@ pub mod task_label {
         pub const WAN_LINK_V4_SUPERVISOR: &str = "wan.link.v4.supervisor";
         /// WAN link dependent section supervisor (nat/mss/firewall/pd).
         pub const WAN_LINK_SECTION_SUPERVISOR: &str = "wan.link.section.supervisor";
+        /// WAN link Portal authentication worker.
+        pub const WAN_LINK_PORTAL: &str = "wan.link.portal";
         /// WAN link health-check probe loop.
         pub const WAN_LINK_HEALTH_CHECK: &str = "wan.link.health.check";
         /// WAN egress shaper listener; reapplies after an iface comes up.

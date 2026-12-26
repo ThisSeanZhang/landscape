@@ -29,6 +29,7 @@ where
     get,
     path = "/config/metric",
     tag = "System Config",
+    summary = "Get active metrics settings",
     operation_id = "get_metric_config_fast",
     responses((status = 200, description = "Success", body = CommonApiResp<LandscapeMetricConfig>))
 )]
@@ -40,6 +41,7 @@ pub async fn get_metric_config_fast(
 }
 
 #[utoipa::path(get,path="/config/edit/metric/connect",tag="System Config",operation_id="get_connect_metric_config",
+        summary = "Get editable connection metrics settings",
         responses((status=200,description="Success",body=CommonApiResp<GetConnectMetricConfigResponse>)))]
 pub async fn get_connect_metric_config(
     State(configs): State<LandscapeConfigService>,
@@ -49,6 +51,7 @@ pub async fn get_connect_metric_config(
 }
 
 #[utoipa::path(post,path="/config/edit/metric/connect",tag="System Config",operation_id="update_connect_metric_config",request_body=UpdateConnectMetricConfigRequest,
+        summary = "Update connection metrics settings",
         responses((status=200,description="Success")))]
 pub async fn update_connect_metric_config(
     State(editor): State<SystemConfigEditor>,
@@ -58,6 +61,7 @@ pub async fn update_connect_metric_config(
     LandscapeApiResp::success(())
 }
 #[utoipa::path(get,path="/config/edit/metric/dns",tag="System Config",operation_id="get_dns_metric_config",
+        summary = "Get editable DNS metrics settings",
         responses((status=200,description="Success",body=CommonApiResp<GetDnsMetricConfigResponse>)))]
 pub async fn get_dns_metric_config(
     State(configs): State<LandscapeConfigService>,
@@ -67,6 +71,7 @@ pub async fn get_dns_metric_config(
 }
 
 #[utoipa::path(post,path="/config/edit/metric/dns",tag="System Config",operation_id="update_dns_metric_config",request_body=UpdateDnsMetricConfigRequest,
+        summary = "Update DNS metrics settings",
         responses((status=200,description="Success")))]
 pub async fn update_dns_metric_config(
     State(editor): State<SystemConfigEditor>,
@@ -76,6 +81,7 @@ pub async fn update_dns_metric_config(
     LandscapeApiResp::success(())
 }
 #[utoipa::path(get,path="/config/edit/self_monitor",tag="System Config",operation_id="get_self_monitor_config",
+        summary = "Get editable self-monitoring settings",
         responses((status=200,description="Success",body=CommonApiResp<GetSelfMonitorConfigResponse>)))]
 pub async fn get_self_monitor_config(
     State(configs): State<LandscapeConfigService>,
@@ -85,6 +91,7 @@ pub async fn get_self_monitor_config(
 }
 
 #[utoipa::path(post,path="/config/edit/self_monitor",tag="System Config",operation_id="update_self_monitor_config",request_body=UpdateSelfMonitorConfigRequest,
+        summary = "Update self-monitoring settings",
         responses((status=200,description="Success")))]
 pub async fn update_self_monitor_config(
     State(editor): State<SystemConfigEditor>,

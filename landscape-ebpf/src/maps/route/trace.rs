@@ -20,7 +20,7 @@ use super::cache::{LAN_CACHE, RouteCache};
 use super::selector::{TARGET_TYPE_FIVE_TUPLE, header_type, header_zone};
 use super::types::{
     ROUTE_MAX_TARGETS, Route4LanInfoRaw, Route4LanKey, Route6LanInfoRaw, Route6LanKey,
-    RouteTargetBank, RouteTargetSelector,
+    RouteTargetBank, RouteTargetSelector, target_kind_from_u8,
 };
 use crate::{
     LANDSCAPE_IPV4_TYPE, LANDSCAPE_IPV6_TYPE,
@@ -661,7 +661,7 @@ fn build_egress_trace(
         candidates.push(EgressTargetView {
             ifindex: t.ifindex,
             iface_name: None,
-            is_docker: t.is_docker != 0,
+            kind: target_kind_from_u8(t.target_kind),
             link_chain_id: t.link_chain_id,
             weight_bps,
             selected: selected_idx == Some(idx),
@@ -865,7 +865,7 @@ fn trace_cache_check_v4(
                 layer,
                 ifindex: val.ifindex,
                 iface_name: None,
-                is_docker: val.is_docker != 0,
+                kind: target_kind_from_u8(val.target_kind),
                 link_chain_id: val.link_chain_id,
                 mark_value: val.mark_value,
                 consistent,
@@ -895,7 +895,7 @@ fn trace_cache_check_v4(
                 layer,
                 ifindex: rec.ifindex,
                 iface_name: None,
-                is_docker: rec.is_docker,
+                kind: target_kind_from_u8(rec.target_kind),
                 link_chain_id: rec.link_chain_id,
                 mark_value: rec.mark_value,
                 consistent,
@@ -923,7 +923,7 @@ fn trace_cache_check_v4(
             layer: RouteCacheLayer::L1,
             ifindex: val.ifindex,
             iface_name: None,
-            is_docker: val.is_docker != 0,
+            kind: target_kind_from_u8(val.target_kind),
             link_chain_id: val.link_chain_id,
             mark_value: val.mark_value,
             consistent,
@@ -975,7 +975,7 @@ fn trace_cache_check_v6(
                 layer,
                 ifindex: val.ifindex,
                 iface_name: None,
-                is_docker: val.is_docker != 0,
+                kind: target_kind_from_u8(val.target_kind),
                 link_chain_id: val.link_chain_id,
                 mark_value: val.mark_value,
                 consistent,
@@ -1005,7 +1005,7 @@ fn trace_cache_check_v6(
                 layer,
                 ifindex: rec.ifindex,
                 iface_name: None,
-                is_docker: rec.is_docker,
+                kind: target_kind_from_u8(rec.target_kind),
                 link_chain_id: rec.link_chain_id,
                 mark_value: rec.mark_value,
                 consistent,
@@ -1033,7 +1033,7 @@ fn trace_cache_check_v6(
             layer: RouteCacheLayer::L1,
             ifindex: val.ifindex,
             iface_name: None,
-            is_docker: val.is_docker != 0,
+            kind: target_kind_from_u8(val.target_kind),
             link_chain_id: val.link_chain_id,
             mark_value: val.mark_value,
             consistent,
@@ -1063,6 +1063,7 @@ mod tests {
     #[test]
     fn trace_reports_failover_for_the_active_zone_only() {
         use crate::maps::route::selector::{balance_mode_type, compile_selector, pack_header};
+        use landscape_common::route::RouteTargetKind;
         use landscape_common::route::dataplane::WanTargetCandidate;
         let mut bank = RouteTargetBank::default();
         bank.zone[1] = compile_selector(
@@ -1071,7 +1072,7 @@ mod tests {
                 ifindex: 7,
                 link_chain_id: 3,
                 has_mac: true,
-                is_docker: false,
+                kind: RouteTargetKind::WanLink,
                 weight: 1,
             }],
         );

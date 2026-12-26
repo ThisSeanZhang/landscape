@@ -32,7 +32,8 @@ static __always_inline int tc_mss4_read(struct __sk_buff *skb, __u32 l3_offset,
     view->l4_off = l3_offset + (__u32)ihl;
     if (view->frag > LAND_FRAG_FIRST) return 0;
     if (view->next != IPV4_PROTO_TCP) return 0;
-    if (view->l4_off + sizeof(struct tcphdr) > view->packet_end) return 0;
+    if (view->packet_end > skb->len) return 0;
+    if (view->doff < 5 || view->l4_off + view->doff * 4U > view->packet_end) return 0;
 
     return (view->flags & TCP_FLAG_SYN) != 0;
 }

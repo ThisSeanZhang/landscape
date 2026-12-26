@@ -30,12 +30,14 @@ use crate::maps::create_map_handle;
 use crate::maps::route::init::{RT_CACHE_ARENA_SPEC, RT_CACHE_CTRL_MAP_SPEC};
 #[cfg(test)]
 use crate::maps::route::types::RT_SLOT_FLAG_PINNED;
+#[cfg(test)]
+use crate::maps::route::types::set_target_kind_flags;
 use crate::maps::route::types::{
     RT_CACHE_ARENA_BYTES, RT_CACHE_BUCKETS, RT_CACHE_OFF_V4_L1, RT_CACHE_OFF_V4_L2,
     RT_CACHE_OFF_V6_L1, RT_CACHE_OFF_V6_L2, RT_CACHE_TBL_V4_L1, RT_CACHE_TBL_V4_L2,
     RT_CACHE_TBL_V6_L1, RT_CACHE_TBL_V6_L2, RT_CACHE_WAYS, RT_SLOT_FLAG_HAS_MAC,
-    RT_SLOT_FLAG_IS_DOCKER, RT_SLOT_FLAG_XDP_REDIRECT, Route4CacheValue, Route6CacheValue,
-    RtCacheCtrlState, RtCacheSlotV4, RtCacheSlotV6,
+    RT_SLOT_FLAG_XDP_REDIRECT, Route4CacheValue, Route6CacheValue, RtCacheCtrlState, RtCacheSlotV4,
+    RtCacheSlotV6, target_kind_from_flags,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1564,7 +1566,7 @@ unsafe fn lookup_raw_v4(
         return Some(Route4CacheValue {
             mark_value: sl.mark_value,
             has_mac: u8::from((sl.flags & RT_SLOT_FLAG_HAS_MAC) != 0),
-            is_docker: u8::from((sl.flags & RT_SLOT_FLAG_IS_DOCKER) != 0),
+            target_kind: target_kind_from_flags(sl.flags),
             xdp_redirect_able: u8::from((sl.flags & RT_SLOT_FLAG_XDP_REDIRECT) != 0),
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
@@ -1632,7 +1634,7 @@ unsafe fn lookup_raw_v6(
         return Some(Route6CacheValue {
             mark_value: sl.mark_value,
             has_mac: u8::from((sl.flags & RT_SLOT_FLAG_HAS_MAC) != 0),
-            is_docker: u8::from((sl.flags & RT_SLOT_FLAG_IS_DOCKER) != 0),
+            target_kind: target_kind_from_flags(sl.flags),
             xdp_redirect_able: u8::from((sl.flags & RT_SLOT_FLAG_XDP_REDIRECT) != 0),
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
@@ -1651,7 +1653,7 @@ pub(crate) struct L2CacheRecord {
     pub proto: u8,
     pub is_pinned: bool,
     pub ifindex: u32,
-    pub is_docker: bool,
+    pub target_kind: u8,
     pub link_chain_id: u16,
     pub mark_value: u32,
 }
@@ -1723,7 +1725,7 @@ unsafe fn lookup_raw_v4_l2(
         return Some(Route4CacheValue {
             mark_value: sl.mark_value,
             has_mac: u8::from((sl.flags & RT_SLOT_FLAG_HAS_MAC) != 0),
-            is_docker: u8::from((sl.flags & RT_SLOT_FLAG_IS_DOCKER) != 0),
+            target_kind: target_kind_from_flags(sl.flags),
             xdp_redirect_able: u8::from((sl.flags & RT_SLOT_FLAG_XDP_REDIRECT) != 0),
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
@@ -1802,7 +1804,7 @@ unsafe fn lookup_raw_v6_l2(
         return Some(Route6CacheValue {
             mark_value: sl.mark_value,
             has_mac: u8::from((sl.flags & RT_SLOT_FLAG_HAS_MAC) != 0),
-            is_docker: u8::from((sl.flags & RT_SLOT_FLAG_IS_DOCKER) != 0),
+            target_kind: target_kind_from_flags(sl.flags),
             xdp_redirect_able: u8::from((sl.flags & RT_SLOT_FLAG_XDP_REDIRECT) != 0),
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
@@ -1881,7 +1883,7 @@ unsafe fn scan_raw_v4_l2_by_pair(
                     proto: sl.proto,
                     is_pinned: is_pin,
                     ifindex: sl.ifindex,
-                    is_docker: (sl.flags & RT_SLOT_FLAG_IS_DOCKER) != 0,
+                    target_kind: target_kind_from_flags(sl.flags),
                     link_chain_id: sl.link_chain_id,
                     mark_value: sl.mark_value,
                 });
@@ -1958,7 +1960,7 @@ unsafe fn scan_raw_v6_l2_by_pair(
                     proto: sl.proto,
                     is_pinned: is_pin,
                     ifindex: sl.ifindex,
-                    is_docker: (sl.flags & RT_SLOT_FLAG_IS_DOCKER) != 0,
+                    target_kind: target_kind_from_flags(sl.flags),
                     link_chain_id: sl.link_chain_id,
                     mark_value: sl.mark_value,
                 });
@@ -2051,9 +2053,7 @@ unsafe fn put_raw_v4(
     if val.has_mac != 0 {
         fl |= RT_SLOT_FLAG_HAS_MAC;
     }
-    if val.is_docker != 0 {
-        fl |= RT_SLOT_FLAG_IS_DOCKER;
-    }
+    set_target_kind_flags(&mut fl, val.target_kind);
     if val.xdp_redirect_able != 0 {
         fl |= RT_SLOT_FLAG_XDP_REDIRECT;
     }
@@ -2178,9 +2178,7 @@ unsafe fn put_raw_v6(
     if val.has_mac != 0 {
         fl |= RT_SLOT_FLAG_HAS_MAC;
     }
-    if val.is_docker != 0 {
-        fl |= RT_SLOT_FLAG_IS_DOCKER;
-    }
+    set_target_kind_flags(&mut fl, val.target_kind);
     if val.xdp_redirect_able != 0 {
         fl |= RT_SLOT_FLAG_XDP_REDIRECT;
     }
@@ -2333,9 +2331,7 @@ unsafe fn put_raw_v4_l2(
     if val.has_mac != 0 {
         fl |= RT_SLOT_FLAG_HAS_MAC;
     }
-    if val.is_docker != 0 {
-        fl |= RT_SLOT_FLAG_IS_DOCKER;
-    }
+    set_target_kind_flags(&mut fl, val.target_kind);
     if val.xdp_redirect_able != 0 {
         fl |= RT_SLOT_FLAG_XDP_REDIRECT;
     }
@@ -2498,9 +2494,7 @@ unsafe fn put_raw_v6_l2(
     if val.has_mac != 0 {
         fl |= RT_SLOT_FLAG_HAS_MAC;
     }
-    if val.is_docker != 0 {
-        fl |= RT_SLOT_FLAG_IS_DOCKER;
-    }
+    set_target_kind_flags(&mut fl, val.target_kind);
     if val.xdp_redirect_able != 0 {
         fl |= RT_SLOT_FLAG_XDP_REDIRECT;
     }
@@ -2850,6 +2844,10 @@ mod tests {
     use super::*;
     use crate::LandscapeMapPath;
     use crate::maps::route::trace::trace_flow_verdict;
+    use crate::maps::route::types::{
+        ROUTE_TARGET_KIND_NATIVE_CONTAINER, ROUTE_TARGET_KIND_THIRD_PARTY_CONTAINER,
+        ROUTE_TARGET_KIND_WAN_LINK,
+    };
     use crate::test_support::isolated_pin_root;
 
     #[test]
@@ -4436,5 +4434,77 @@ mod tests {
             cache.lookup_v4(Some(LAN_CACHE), src4, dst4_dns).is_none(),
             "DNS target LAN slot must have been selectively invalidated"
         );
+    }
+
+    #[test]
+    fn target_kind_round_trips_through_v4_and_v6_cache_slots() {
+        let cache = MemoryRouteCache::new();
+        let src4 = Ipv4Addr::new(192, 168, 1, 10);
+        let src6 = Ipv6Addr::from_str("fd00::10").unwrap();
+        for (idx, kind) in [
+            ROUTE_TARGET_KIND_WAN_LINK,
+            ROUTE_TARGET_KIND_THIRD_PARTY_CONTAINER,
+            ROUTE_TARGET_KIND_NATIVE_CONTAINER,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let idx = idx as u8;
+            let remote4 = Ipv4Addr::new(203, 0, 113, 20 + idx);
+            let remote6 = Ipv6Addr::from([
+                0x20,
+                0x01,
+                0x0d,
+                0xb8,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0x20 + idx,
+            ]);
+            let ifindex = 100 + u32::from(idx);
+            let l4_port = 40000 + u16::from(idx);
+
+            let v4_val = Route4CacheValue {
+                ifindex,
+                target_kind: kind,
+                mark_value: 7,
+                ..Default::default()
+            };
+            cache.put_v4(src4, remote4, v4_val);
+            assert_eq!(cache.lookup_v4(Some(LAN_CACHE), src4, remote4).unwrap().target_kind, kind);
+            cache.put_v4_l2(LAN_CACHE, src4, remote4, l4_port, 443, 6, v4_val);
+            assert_eq!(
+                cache
+                    .lookup_v4_l2(Some(LAN_CACHE), src4, remote4, l4_port, 443, 6)
+                    .unwrap()
+                    .target_kind,
+                kind
+            );
+
+            let v6_val = Route6CacheValue {
+                ifindex,
+                target_kind: kind,
+                mark_value: 9,
+                ..Default::default()
+            };
+            cache.put_v6(src6, remote6, v6_val);
+            assert_eq!(cache.lookup_v6(Some(LAN_CACHE), src6, remote6).unwrap().target_kind, kind);
+            cache.put_v6_l2(LAN_CACHE, src6, remote6, l4_port, 443, 6, v6_val);
+            assert_eq!(
+                cache
+                    .lookup_v6_l2(Some(LAN_CACHE), src6, remote6, l4_port, 443, 6)
+                    .unwrap()
+                    .target_kind,
+                kind
+            );
+        }
     }
 }

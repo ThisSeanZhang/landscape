@@ -3,13 +3,12 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::init::{InitConfig, InitConfigError};
 use landscape_common::system::config::{
-    AuthRuntimeConfig, CacheRuntimeConfig, ChangePasswordRequest, ConfigUpdateError,
-    ConnectMetricConfig, ConnectMetricRuntimeConfig, DnsMetricConfig, DnsMetricRuntimeConfig,
-    DohRuntimeConfig, GatewayRuntimeConfig, LanHostnameRuntimeConfig, LandscapeConfig,
-    LandscapeDnsCacheConfig, LandscapeDohConfig, LandscapeGatewayConfig,
-    LandscapeLanHostnameConfig, LandscapeMetricConfig, LandscapeSelfMonitorConfig,
-    LandscapeTimeConfig, LandscapeUiConfig, RuntimeConfig, RuntimeConfigSource,
-    SelfMonitorRuntimeConfig, TimeRuntimeConfig, config_toml_diagnostic,
+    CacheRuntimeConfig, ConfigUpdateError, ConnectMetricConfig, ConnectMetricRuntimeConfig,
+    DnsMetricConfig, DnsMetricRuntimeConfig, DohRuntimeConfig, GatewayRuntimeConfig,
+    LanHostnameRuntimeConfig, LandscapeConfig, LandscapeDnsCacheConfig, LandscapeDohConfig,
+    LandscapeGatewayConfig, LandscapeLanHostnameConfig, LandscapeMetricConfig,
+    LandscapeSelfMonitorConfig, LandscapeTimeConfig, LandscapeUiConfig, RuntimeConfig,
+    RuntimeConfigSource, SelfMonitorRuntimeConfig, TimeRuntimeConfig, config_toml_diagnostic,
 };
 use landscape_common::system::ui::dashboard::{DashboardLayout, DashboardProfile};
 use landscape_database::provider::LandscapeDBServiceProvider;
@@ -32,7 +31,6 @@ pub struct LandscapeConfigService {
     self_monitor_tx: watch::Sender<SelfMonitorRuntimeConfig>,
     dns_cache_tx: watch::Sender<CacheRuntimeConfig>,
     doh_tx: watch::Sender<DohRuntimeConfig>,
-    auth: Arc<ArcSwap<AuthRuntimeConfig>>,
     lan_hostname: Arc<ArcSwap<LanHostnameRuntimeConfig>>,
     write_lock: Arc<Mutex<()>>,
 }
@@ -40,7 +38,6 @@ pub struct LandscapeConfigService {
 impl LandscapeConfigService {
     pub async fn new(config: RuntimeConfig, store: LandscapeDBServiceProvider) -> Self {
         LandscapeConfigService {
-            auth: Arc::new(ArcSwap::from_pointee(config.auth.clone())),
             lan_hostname: Arc::new(ArcSwap::from_pointee(config.lan_hostname.clone())),
             connect_metric_tx: watch::Sender::new(config.metric_connect.clone()),
             dns_metric_tx: watch::Sender::new(config.metric_dns.clone()),
@@ -280,17 +277,28 @@ impl LandscapeConfigService {
 
     pub async fn export_init_config(&self) -> Result<InitConfig, InitConfigError> {
         let content = Self::read_content(&self.get_config_path())?;
-        let config: LandscapeConfig = toml::from_str(&content)
+        let mut config: LandscapeConfig = toml::from_str(&content)
             .map_err(|error| DbError::Internal(config_toml_diagnostic(&content, error.span())))?;
+        let (portal_profiles, wan_links) = self.store.wan_portal_snapshot().await?;
+        let users = self.store.user_store().list().await?;
+        let system_settings = self.store.list_system_settings().await?;
+        // Legacy plaintext credentials in landscape.toml are kept untouched on disk for
+        // 0.29.2 rollback compatibility, but must never be leaked into exported backups
+        // (even if the daemon booted with `--pass` on an empty `users` table).
+        config.auth.admin_user = None;
+        config.auth.admin_pass = None;
         Ok(InitConfig {
             version: landscape_common::VERSION.to_string(),
             config,
+            users,
+            system_settings,
             ifaces: self.store.iface_store().list().await?,
             lan_networks: self.store.lan_network_store().list().await?,
             lan_network_members: self.store.lan_network_member_store().list().await?,
             orphan_lan_services: self.store.lan_network_store().list_orphans().await?,
             marks: self.store.flow_wan_service_store().list().await?,
-            wan_links: self.store.wan_link_store().list().await?,
+            portal_profiles,
+            wan_links,
             wan_link_shapers: self.store.wan_link_shaper_store().list().await?,
             flow_rules: self.store.flow_rule_store().list().await?,
             dns_rules: self.store.dns_rule_store().list().await?,
@@ -316,16 +324,13 @@ impl LandscapeConfigService {
             ddns_jobs: self.store.ddns_job_store().list().await?,
             dns_provider_profiles: self.store.dns_provider_profile_store().list().await?,
             container_networks: self.store.container_network_store().list().await?,
+            container_registries: self.store.container_registry_store().list().await?,
             containers: self.store.container_store().list().await?,
         })
     }
 
     pub fn get_ui_config_from_memory(&self) -> LandscapeUiConfig {
         self.config.load().ui.clone()
-    }
-
-    pub fn shared_auth(&self) -> Arc<ArcSwap<AuthRuntimeConfig>> {
-        self.auth.clone()
     }
 
     pub fn shared_lan_hostname(&self) -> Arc<ArcSwap<LanHostnameRuntimeConfig>> {
@@ -710,43 +715,6 @@ impl LandscapeConfigService {
         .await?;
         Ok(())
     }
-
-    pub async fn change_password(
-        &self,
-        request: ChangePasswordRequest,
-    ) -> Result<(), ConfigUpdateError> {
-        let _guard = self.write_lock.lock().await;
-        let snapshot = self.config.load();
-        if snapshot.admin_password_overridden {
-            return Err(
-                landscape_common::system::auth::PasswordChangeError::ManagedExternally.into()
-            );
-        }
-        request.validate(&snapshot.auth.admin_pass)?;
-        let new_password = request.new_password;
-        let path = self.get_config_path();
-        let content = Self::read_content(&path)?;
-        let mut document = Self::parse_document(&content)?;
-        let auth = document
-            .entry("auth")
-            .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
-            .as_table_like_mut()
-            .ok_or_else(|| {
-                DbError::Internal("Invalid configuration in auth: expected a table".into())
-            })?;
-        auth.insert("admin_pass", toml_edit::value(&new_password));
-        Self::write_config_file(&path, &document.to_string())?;
-
-        self.config.rcu(|old| {
-            let mut new_config = (**old).clone();
-            new_config.auth.admin_pass = new_password.clone();
-            new_config.file_config.auth.admin_pass = Some(new_password.clone());
-            new_config
-        });
-        self.auth.store(Arc::new(self.config.load().auth.clone()));
-
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -826,7 +794,7 @@ mod tests {
         assert!(service.export_init_config().await.is_err());
         std::fs::write(path, saved.replace("'invalid'", "8443")).unwrap();
         let backup = service.export_init_config().await.unwrap();
-        assert_eq!(backup.config.auth.admin_pass.as_deref(), Some("from-disk"));
+        assert_eq!(backup.config.auth.admin_pass, None);
         assert_eq!(backup.config.dns.cache.capacity, Some(30));
         assert_eq!(backup.config.dns.doh.listen_port, Some(8443));
     }
@@ -890,90 +858,86 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn password_rotation_repairs_a_mistyped_file_value() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(landscape_common::LAND_CONFIG);
-        std::fs::write(&path, "auth = { admin_user = 'operator', admin_pass = 42 }\n").unwrap();
-        let read_runtime = || {
-            RuntimeConfig::new(WebCommArgs {
-                config_dir: Some(dir.path().to_owned()),
-                ..Default::default()
-            })
+    async fn export_init_config_includes_users_and_system_settings_redacts_legacy_toml_pass_and_rotates_keys_on_restore()
+     {
+        use crate::sys_service::auth_service::AuthService;
+        use landscape_common::system::auth::password::hash_password;
+        use landscape_common::system::auth::{
+            AUTH_BOOTSTRAP_SETTING_KEY, AuthBootstrapSource, AuthBootstrapState,
+            JWT_SIGNING_KEY_PURPOSE, UserAccount,
         };
-        let runtime = read_runtime();
-        let request = ChangePasswordRequest {
-            current_password: runtime.auth.admin_pass.clone(),
-            new_password: "NewPassword123".into(),
-            confirm_password: "NewPassword123".into(),
-        };
-        let service =
-            LandscapeConfigService::new(runtime, LandscapeDBServiceProvider::mem_test_db().await)
-                .await;
-        service.change_password(request).await.unwrap();
-        let restored = read_runtime();
-        assert_eq!(restored.auth.admin_pass, service.shared_auth().load().admin_pass);
-        assert_eq!(restored.auth.admin_pass, "NewPassword123");
-        assert_eq!(restored.auth.admin_user, "operator");
-    }
 
-    #[tokio::test]
-    async fn invalid_username_preserves_password_at_startup_and_after_rotation() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(landscape_common::LAND_CONFIG);
-        std::fs::write(&path, "[auth]\nadmin_user = 42\nadmin_pass = 'configured'\n").unwrap();
-        let read_runtime = || {
-            RuntimeConfig::new(WebCommArgs {
-                config_dir: Some(dir.path().to_owned()),
-                ..Default::default()
-            })
-        };
-        let service = LandscapeConfigService::new(
-            read_runtime(),
-            LandscapeDBServiceProvider::mem_test_db().await,
+        let (dir, service) = service().await;
+        // Legacy plaintext password remains in local landscape.toml for 0.29.2 rollback.
+        std::fs::write(
+            service.get_config_path(),
+            "[auth]\nadmin_user = \"legacy\"\nadmin_pass = \"LegacyPlaintext123\"\nallow_web_init = false\n",
         )
-        .await;
-        let auth = service.shared_auth();
-        assert_eq!(auth.load().admin_pass, "configured");
+        .unwrap();
+
+        let user = UserAccount::new_super_admin(
+            "admin".into(),
+            "Router Admin".into(),
+            hash_password("ExportPass123").unwrap(),
+            false,
+        );
+        service.store.user_store().insert(user.clone()).await.unwrap();
         service
-            .change_password(ChangePasswordRequest {
-                current_password: "configured".into(),
-                new_password: "AnotherPassword1".into(),
-                confirm_password: "AnotherPassword1".into(),
-            })
+            .store
+            .upsert_system_setting_typed(
+                AUTH_BOOTSTRAP_SETTING_KEY,
+                &AuthBootstrapState::new(AuthBootstrapSource::WebInit),
+            )
             .await
             .unwrap();
-        assert_eq!(auth.load().admin_pass, "AnotherPassword1");
-        assert_eq!(read_runtime().auth.admin_pass, "AnotherPassword1");
-        let disk: toml::Table = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert_eq!(disk["auth"]["admin_user"].as_integer(), Some(42));
-    }
+        let auth_before = AuthService::bootstrap(
+            dir.path().to_path_buf(),
+            service.config.load().auth.clone(),
+            service.store.clone(),
+        )
+        .await
+        .unwrap();
+        let old_login = auth_before.login("admin", "ExportPass123").await.unwrap();
+        assert!(auth_before.verify_token(&old_login.token).await.is_ok());
+        let key = service
+            .store
+            .get_active_auth_signing_key(JWT_SIGNING_KEY_PURPOSE)
+            .await
+            .unwrap()
+            .unwrap();
 
-    #[tokio::test]
-    async fn password_from_startup_arguments_cannot_be_overridden_by_api() {
-        let dir = tempfile::tempdir().unwrap();
-        let runtime = RuntimeConfig::new(WebCommArgs {
-            config_dir: Some(dir.path().into()),
-            admin_pass: Some("from-startup".into()),
-            ..Default::default()
-        });
-        let service =
-            LandscapeConfigService::new(runtime, LandscapeDBServiceProvider::mem_test_db().await)
-                .await;
-        let result = service
-            .change_password(ChangePasswordRequest {
-                current_password: "from-startup".into(),
-                new_password: "UpdatedPass1".into(),
-                confirm_password: "UpdatedPass1".into(),
-            })
-            .await;
-        assert!(matches!(
-            result,
-            Err(ConfigUpdateError::Password(
-                landscape_common::system::auth::PasswordChangeError::ManagedExternally
-            ))
-        ));
-        assert!(!service.get_config_path().exists());
-        assert_eq!(service.auth.load().admin_pass, "from-startup");
+        let exported = service.export_init_config().await.unwrap();
+        assert_eq!(exported.users.len(), 1);
+        assert_eq!(exported.users[0].username, "admin");
+        assert_eq!(exported.users[0].nickname, "Router Admin");
+        assert_eq!(exported.system_settings.len(), 1);
+        assert_eq!(exported.system_settings[0].key, AUTH_BOOTSTRAP_SETTING_KEY);
+        assert!(exported.config.auth.admin_pass.is_none());
+        assert!(exported.config.auth.admin_user.is_none());
+        assert_eq!(exported.config.auth.allow_web_init, Some(false));
+
+        let serialized = toml::to_string(&exported).unwrap();
+        assert!(!serialized.contains(&key.secret));
+        assert!(!serialized.contains("LegacyPlaintext123"));
+
+        // Full parse_and_validate_init_config + prepare_init_config_import round-trip on the SAME DB
+        // must clear auth_signing_keys so old JWTs cannot be resurrected.
+        let parsed = crate::boot::parse_and_validate_init_config(&serialized).unwrap();
+        let restored = crate::boot::prepare_init_config_import(parsed).await.unwrap();
+        service.store.truncate_and_fit_from(Some(restored)).await.unwrap();
+        assert!(
+            service.store.list_auth_signing_keys(JWT_SIGNING_KEY_PURPOSE).await.unwrap().is_empty()
+        );
+
+        let auth_after = AuthService::bootstrap(
+            dir.path().to_path_buf(),
+            service.config.load().auth.clone(),
+            service.store.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(auth_after.verify_token(&old_login.token).await.is_err());
+        assert!(auth_after.login("admin", "ExportPass123").await.is_ok());
     }
 
     #[tokio::test]
@@ -1291,45 +1255,5 @@ mod tests {
                 .is_err()
         );
         assert_eq!(service.get_time_runtime_config(), previous);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn concurrent_password_changes_only_accept_the_old_password_once() {
-        use landscape_common::system::auth::PasswordChangeError;
-        let (_dir, service) = service().await;
-        let shared = service.shared_auth();
-        let previous = shared.load().admin_pass.clone();
-        let barrier = Arc::new(tokio::sync::Barrier::new(2));
-        let change = |password: &'static str| {
-            let service = service.clone();
-            let barrier = barrier.clone();
-            let current_password = previous.clone();
-            tokio::spawn(async move {
-                barrier.wait().await;
-                let result = service
-                    .change_password(ChangePasswordRequest {
-                        current_password,
-                        new_password: password.into(),
-                        confirm_password: password.into(),
-                    })
-                    .await;
-                (password, result)
-            })
-        };
-        let (first, second) = tokio::join!(change("PasswordOne1"), change("PasswordTwo2"));
-        let mut accepted = Vec::new();
-        for (password, result) in [first.unwrap(), second.unwrap()] {
-            match result {
-                Ok(()) => accepted.push(password),
-                Err(ConfigUpdateError::Password(PasswordChangeError::CurrentPasswordIncorrect)) => {
-                }
-                Err(error) => panic!("unexpected password change error: {error}"),
-            }
-        }
-        assert_eq!(accepted.len(), 1);
-        let file: LandscapeConfig =
-            toml::from_str(&std::fs::read_to_string(service.get_config_path()).unwrap()).unwrap();
-        assert_eq!(file.auth.admin_pass.as_deref(), Some(accepted[0]));
-        assert_eq!(shared.load().admin_pass, accepted[0]);
     }
 }

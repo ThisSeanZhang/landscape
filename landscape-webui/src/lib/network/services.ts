@@ -136,6 +136,7 @@ export class ServiceExhibitSwitch {
 export type ServiceEditorKey =
   | "ip_config"
   | "ipv6pd"
+  | "portal"
   | "health_check"
   | "mss_clamp"
   | "nat"

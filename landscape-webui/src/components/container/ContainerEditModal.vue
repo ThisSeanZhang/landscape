@@ -5,16 +5,21 @@ import {
   update_container,
 } from "@/api/container/native";
 import useContainerImgTask from "@/stores/container/container_img_task";
+import { mountSizeMiB, mountSizeBytes } from "@/lib/container/actions";
 import CapabilityPicker from "@/components/container/CapabilityPicker.vue";
+import { normalizeCapability } from "@/lib/container/capabilities";
 import type {
   Container,
+  ContainerFlowEdgeMode,
   ContainerImageSummary,
   ContainerNetwork,
   ContainerNetworkMode,
   MountSpec,
   RestartPolicy,
+  TmpfsMountSpec,
 } from "@landscape-router/types/api/schemas";
 import { AddIcon, TrashIcon } from "@/icons";
+import { isIPv4, isIPv6 } from "is-ip";
 import { NTag, useMessage, type SelectOption } from "naive-ui";
 import { computed, h, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -30,6 +35,15 @@ interface MountRow {
   source: string;
   target: string;
   readonly: boolean;
+  create_source: boolean;
+}
+
+interface TmpfsRow {
+  target: string;
+  size_mb: number | null;
+  originalBytes?: number;
+  mode: string;
+  noexec: boolean;
 }
 
 const props = defineProps<{
@@ -53,6 +67,7 @@ const saving = ref(false);
 // Container envelope fields
 const id = ref<string | undefined>(undefined);
 const enable = ref(true);
+const displayName = ref("");
 const remark = ref("");
 const updateAt = ref<number | undefined>(undefined);
 const networkMode = ref<ContainerNetworkMode>("none");
@@ -60,6 +75,7 @@ const networkId = ref<string | null>(null);
 const ipv4 = ref("");
 const hostIpv4 = ref("");
 const mac = ref("");
+const enableIpv6 = ref(false);
 
 // ContainerConfig fields
 const name = ref("");
@@ -67,8 +83,14 @@ const image = ref("");
 const restart = ref<RestartPolicy>("no");
 const entrypointText = ref("");
 const argsText = ref("");
+const hostname = ref("");
+const workingDir = ref("");
+let originalShmBytes: number | undefined;
+const shmSizeMb = ref<number | null>(null);
+const syncTimezone = ref(false);
 const envRows = ref<EnvRow[]>([]);
 const mountRows = ref<MountRow[]>([]);
+const tmpfsRows = ref<TmpfsRow[]>([]);
 
 // Resources
 const memoryLimitMb = ref<number | null>(null);
@@ -84,6 +106,15 @@ const runAsRoot = ref(false);
 const runAs = ref("");
 const capAdd = ref<string[]>([]);
 const capDrop = ref<string[]>([]);
+
+// Flow egress
+const flowEdgeEnable = ref(false);
+const flowEdgeMode = ref<ContainerFlowEdgeMode>("tproxy");
+const flowEdgeServerAddr = ref("0.0.0.0");
+const flowEdgeServerAddrV6 = ref("::");
+const flowEdgeServerPort = ref(12345);
+const flowEdgeIcmpPassthrough = ref(false);
+const flowEdgeIcmpMark = ref(2);
 
 const isEdit = computed(() => Boolean(props.container?.id));
 
@@ -111,6 +142,21 @@ const networkModeOptions = computed(() => [
   {
     label: t("container.network_mode.bridge"),
     value: "bridge" as ContainerNetworkMode,
+  },
+]);
+
+const flowEdgeModeOptions = computed(() => [
+  {
+    label: t("container.container.flow_edge_mode_tproxy"),
+    value: "tproxy" as ContainerFlowEdgeMode,
+  },
+  {
+    label: t("container.container.flow_edge_mode_route"),
+    value: "route" as ContainerFlowEdgeMode,
+  },
+  {
+    label: t("container.container.flow_edge_mode_multiple_tproxy"),
+    value: "multiple_tproxy" as ContainerFlowEdgeMode,
   },
 ]);
 
@@ -208,6 +254,7 @@ const imagePulling = computed(
     submittingPull.value ||
     (imagePullTask.value !== undefined &&
       !imagePullTask.value.complete &&
+      !imagePullTask.value.cancelled &&
       !imagePullTask.value.error),
 );
 
@@ -273,6 +320,7 @@ function resetForm(c?: Container | null) {
   if (c) {
     id.value = c.id;
     enable.value = c.enable ?? true;
+    displayName.value = c.display_name ?? "";
     remark.value = c.remark ?? "";
     updateAt.value = c.update_at;
     networkMode.value = c.network_mode ?? "none";
@@ -287,6 +335,11 @@ function resetForm(c?: Container | null) {
     restart.value = cfg.restart ?? "no";
     entrypointText.value = cfg.entrypoint ? cfg.entrypoint.join("\n") : "";
     argsText.value = cfg.args ? cfg.args.join("\n") : "";
+    hostname.value = cfg.hostname ?? "";
+    workingDir.value = cfg.working_dir ?? "";
+    originalShmBytes = cfg.shm_size_bytes;
+    shmSizeMb.value = mountSizeMiB(originalShmBytes);
+    syncTimezone.value = Boolean(cfg.sync_timezone);
 
     envRows.value = Object.entries(cfg.env ?? {}).map(([key, value]) => ({
       key,
@@ -296,6 +349,14 @@ function resetForm(c?: Container | null) {
       source: m.source,
       target: m.target,
       readonly: Boolean(m.readonly),
+      create_source: Boolean(m.create_source),
+    }));
+    tmpfsRows.value = (cfg.tmpfs ?? []).map((tm) => ({
+      target: tm.target,
+      originalBytes: tm.size_bytes,
+      size_mb: mountSizeMiB(tm.size_bytes),
+      mode: tm.mode ?? "",
+      noexec: Boolean(tm.noexec),
     }));
 
     const res = cfg.resources;
@@ -323,9 +384,20 @@ function resetForm(c?: Container | null) {
     runAs.value = sec?.run_as ?? "";
     capAdd.value = [...(sec?.cap_add ?? [])];
     capDrop.value = [...(sec?.cap_drop ?? [])];
+
+    const fe = cfg.flow_edge;
+    flowEdgeEnable.value = fe?.enable ?? false;
+    flowEdgeMode.value = fe?.mode ?? "tproxy";
+    flowEdgeServerAddr.value = fe?.server_addr ?? "0.0.0.0";
+    flowEdgeServerAddrV6.value = fe?.server_addr_v6 ?? "::";
+    flowEdgeServerPort.value = fe?.server_port ?? 12345;
+    flowEdgeIcmpPassthrough.value = fe?.enable_icmp_passthrough ?? false;
+    flowEdgeIcmpMark.value = fe?.icmp_mark_value ?? 2;
+    enableIpv6.value = cfg.enable_ipv6 ?? false;
   } else {
     id.value = undefined;
     enable.value = true;
+    displayName.value = "";
     remark.value = "";
     updateAt.value = undefined;
     networkMode.value = "none";
@@ -339,8 +411,14 @@ function resetForm(c?: Container | null) {
     restart.value = "no";
     entrypointText.value = "";
     argsText.value = "";
+    hostname.value = "";
+    workingDir.value = "";
+    originalShmBytes = undefined;
+    shmSizeMb.value = null;
+    syncTimezone.value = false;
     envRows.value = [];
     mountRows.value = [];
+    tmpfsRows.value = [];
 
     memoryLimitMb.value = null;
     memorySwapMb.value = null;
@@ -354,6 +432,15 @@ function resetForm(c?: Container | null) {
     runAs.value = "";
     capAdd.value = [];
     capDrop.value = [];
+
+    flowEdgeEnable.value = false;
+    flowEdgeMode.value = "tproxy";
+    flowEdgeServerAddr.value = "0.0.0.0";
+    flowEdgeServerAddrV6.value = "::";
+    flowEdgeServerPort.value = 12345;
+    flowEdgeIcmpPassthrough.value = false;
+    flowEdgeIcmpMark.value = 2;
+    enableIpv6.value = false;
   }
 }
 
@@ -367,6 +454,45 @@ watch(
   { immediate: true },
 );
 
+watch(networkMode, (mode) => {
+  if (mode === "none") {
+    flowEdgeEnable.value = false;
+    enableIpv6.value = false;
+  }
+});
+
+const hasNetAdminCap = computed(() =>
+  capAdd.value.some((c) => normalizeCapability(c) === "NET_ADMIN"),
+);
+
+const flowEdgeMissingNetAdmin = computed(
+  () =>
+    flowEdgeEnable.value &&
+    flowEdgeMode.value !== "route" &&
+    !hasNetAdminCap.value,
+);
+
+function ensureNetAdminCap() {
+  if (!hasNetAdminCap.value) {
+    capAdd.value = [...capAdd.value, "NET_ADMIN"];
+  }
+  capDrop.value = capDrop.value.filter(
+    (c) => normalizeCapability(c) !== "NET_ADMIN",
+  );
+}
+
+function handleFlowEdgeEnableChange(enabled: boolean) {
+  if (enabled && flowEdgeMode.value !== "route") {
+    ensureNetAdminCap();
+  }
+}
+
+function handleFlowEdgeModeChange(mode: ContainerFlowEdgeMode) {
+  if (flowEdgeEnable.value && mode !== "route") {
+    ensureNetAdminCap();
+  }
+}
+
 function addEnvRow() {
   envRows.value.push({ key: "", value: "" });
 }
@@ -376,11 +502,24 @@ function removeEnvRow(idx: number) {
 }
 
 function addMountRow() {
-  mountRows.value.push({ source: "", target: "", readonly: false });
+  mountRows.value.push({
+    source: "",
+    target: "",
+    readonly: false,
+    create_source: false,
+  });
 }
 
 function removeMountRow(idx: number) {
   mountRows.value.splice(idx, 1);
+}
+
+function addTmpfsRow() {
+  tmpfsRows.value.push({ target: "", size_mb: null, mode: "", noexec: false });
+}
+
+function removeTmpfsRow(idx: number) {
+  tmpfsRows.value.splice(idx, 1);
 }
 
 function parseLines(text: string): string[] {
@@ -406,6 +545,35 @@ async function handleSave() {
     message.warning(t("container.container.validation_network_required"));
     return;
   }
+  if (flowEdgeEnable.value && networkMode.value === "none") {
+    message.warning(t("container.container.validation_flow_edge_network"));
+    return;
+  }
+  const flowEdgeIsRoute = flowEdgeMode.value === "route";
+  const flowEdgeAddrV4 = flowEdgeIsRoute
+    ? "0.0.0.0"
+    : flowEdgeServerAddr.value.trim() || "0.0.0.0";
+  const flowEdgeAddrV6 = flowEdgeIsRoute
+    ? "::"
+    : flowEdgeServerAddrV6.value.trim() || "::";
+  if (
+    flowEdgeEnable.value &&
+    flowEdgeMode.value === "tproxy" &&
+    (!flowEdgeServerPort.value || flowEdgeServerPort.value <= 0)
+  ) {
+    message.warning(t("container.container.validation_flow_edge_port"));
+    return;
+  }
+  if (flowEdgeEnable.value && !flowEdgeIsRoute && !isIPv4(flowEdgeAddrV4)) {
+    message.warning(t("container.container.validation_flow_edge_server_addr"));
+    return;
+  }
+  if (flowEdgeEnable.value && !flowEdgeIsRoute && !isIPv6(flowEdgeAddrV6)) {
+    message.warning(
+      t("container.container.validation_flow_edge_server_addr_v6"),
+    );
+    return;
+  }
 
   const env: Record<string, string> = {};
   for (const row of envRows.value) {
@@ -419,6 +587,16 @@ async function handleSave() {
       source: m.source.trim(),
       target: m.target.trim(),
       readonly: m.readonly,
+      create_source: m.create_source,
+    }));
+
+  const tmpfs: TmpfsMountSpec[] = tmpfsRows.value
+    .filter((tm) => tm.target.trim())
+    .map((tm) => ({
+      target: tm.target.trim(),
+      size_bytes: mountSizeBytes(tm.size_mb, tm.originalBytes),
+      mode: tm.mode.trim() || undefined,
+      noexec: tm.noexec,
     }));
 
   const epLines = parseLines(entrypointText.value);
@@ -427,6 +605,7 @@ async function handleSave() {
   const payload: Container = {
     id: id.value,
     enable: enable.value,
+    display_name: displayName.value.trim() || undefined,
     remark: remark.value.trim(),
     update_at: updateAt.value,
     network_mode: networkMode.value,
@@ -449,8 +628,13 @@ async function handleSave() {
       restart: restart.value,
       entrypoint: epLines.length > 0 ? epLines : null,
       args: argLines,
+      hostname: hostname.value.trim() || undefined,
+      working_dir: workingDir.value.trim() || undefined,
+      shm_size_bytes: mountSizeBytes(shmSizeMb.value, originalShmBytes),
+      sync_timezone: syncTimezone.value,
       env,
       mounts,
+      tmpfs,
       log_max_bytes:
         logMaxMb.value !== null ? Math.round(logMaxMb.value * MIB) : undefined,
       resources: {
@@ -477,6 +661,18 @@ async function handleSave() {
         cap_add: capAdd.value,
         cap_drop: capDrop.value,
       },
+      flow_edge: flowEdgeEnable.value
+        ? {
+            enable: true,
+            mode: flowEdgeMode.value,
+            server_addr: flowEdgeAddrV4,
+            server_addr_v6: flowEdgeAddrV6,
+            server_port: Math.round(flowEdgeServerPort.value ?? 12345),
+            enable_icmp_passthrough: flowEdgeIcmpPassthrough.value,
+            icmp_mark_value: Math.round(flowEdgeIcmpMark.value ?? 2),
+          }
+        : undefined,
+      enable_ipv6: networkMode.value !== "none" ? enableIpv6.value : false,
     },
   };
 
@@ -583,11 +779,21 @@ async function handleSave() {
           </n-form-item-gi>
           <n-form-item-gi
             :span="8"
+            :label="t('container.container.display_name')"
+          >
+            <n-input
+              v-model:value="displayName"
+              :placeholder="t('container.container.display_name_placeholder')"
+              clearable
+            />
+          </n-form-item-gi>
+          <n-form-item-gi
+            :span="8"
             :label="t('container.container.restart_policy')"
           >
             <n-select v-model:value="restart" :options="restartOptions" />
           </n-form-item-gi>
-          <n-form-item-gi :span="16" :label="t('container.container.remark')">
+          <n-form-item-gi :span="8" :label="t('container.container.remark')">
             <n-input
               v-model:value="remark"
               :placeholder="t('container.container.remark_placeholder')"
@@ -628,7 +834,11 @@ async function handleSave() {
             <n-form-item-gi :span="8" :label="t('container.container.ipv4')">
               <n-input
                 v-model:value="ipv4"
-                :placeholder="t('container.container.ipv4_placeholder')"
+                :placeholder="
+                  networkMode === 'bridge'
+                    ? t('container.container.ipv4_bridge_placeholder')
+                    : t('container.container.ipv4_placeholder')
+                "
               />
             </n-form-item-gi>
             <n-form-item-gi
@@ -647,6 +857,134 @@ async function handleSave() {
                 :placeholder="t('container.container.mac_placeholder')"
               />
             </n-form-item-gi>
+            <n-form-item-gi
+              :span="24"
+              :label="t('container.container.enable_ipv6')"
+              :show-feedback="false"
+            >
+              <n-flex align="center" :size="10">
+                <n-switch v-model:value="enableIpv6" />
+                <span class="flow-edge-hint">
+                  {{ t("container.container.enable_ipv6_hint") }}
+                </span>
+              </n-flex>
+            </n-form-item-gi>
+          </template>
+        </n-grid>
+
+        <!-- Flow Egress -->
+        <div class="section-header">
+          <span class="section-title">
+            {{ t("container.container.flow_edge_section") }}
+          </span>
+        </div>
+        <n-grid :cols="24" :x-gap="12">
+          <n-form-item-gi
+            :span="6"
+            :label="t('container.container.flow_edge_enable')"
+          >
+            <n-switch
+              v-model:value="flowEdgeEnable"
+              :disabled="networkMode === 'none'"
+              @update:value="handleFlowEdgeEnableChange"
+            />
+          </n-form-item-gi>
+          <template v-if="flowEdgeEnable">
+            <n-form-item-gi
+              :span="6"
+              :label="t('container.container.flow_edge_mode')"
+            >
+              <n-select
+                v-model:value="flowEdgeMode"
+                :options="flowEdgeModeOptions"
+                @update:value="handleFlowEdgeModeChange"
+              />
+            </n-form-item-gi>
+            <template v-if="flowEdgeMode !== 'route'">
+              <n-form-item-gi
+                :span="6"
+                :label="t('container.container.flow_edge_server_port')"
+              >
+                <n-input-number
+                  v-model:value="flowEdgeServerPort"
+                  :min="1"
+                  :max="65535"
+                  :disabled="flowEdgeMode === 'multiple_tproxy'"
+                  style="width: 100%"
+                />
+              </n-form-item-gi>
+              <n-form-item-gi
+                :span="6"
+                :label="t('container.container.flow_edge_icmp_passthrough')"
+              >
+                <n-switch v-model:value="flowEdgeIcmpPassthrough" />
+              </n-form-item-gi>
+              <n-form-item-gi
+                :span="8"
+                :label="t('container.container.flow_edge_server_addr')"
+              >
+                <n-input
+                  v-model:value="flowEdgeServerAddr"
+                  :placeholder="
+                    t('container.container.flow_edge_server_addr_placeholder')
+                  "
+                />
+              </n-form-item-gi>
+              <n-form-item-gi
+                :span="8"
+                :label="t('container.container.flow_edge_server_addr_v6')"
+              >
+                <n-input
+                  v-model:value="flowEdgeServerAddrV6"
+                  :placeholder="
+                    t(
+                      'container.container.flow_edge_server_addr_v6_placeholder',
+                    )
+                  "
+                />
+              </n-form-item-gi>
+              <n-form-item-gi
+                :span="8"
+                :label="t('container.container.flow_edge_icmp_mark')"
+              >
+                <n-input-number
+                  v-model:value="flowEdgeIcmpMark"
+                  :min="0"
+                  :max="4294967295"
+                  style="width: 100%"
+                />
+              </n-form-item-gi>
+            </template>
+            <n-form-item-gi :span="24" :show-feedback="false">
+              <n-flex vertical :size="6" style="width: 100%">
+                <span class="flow-edge-hint">
+                  {{ t("container.container.flow_edge_hint") }}
+                </span>
+                <span v-if="flowEdgeMode === 'route'" class="flow-edge-hint">
+                  {{ t("container.container.flow_edge_route_cap_hint") }}
+                </span>
+                <n-alert
+                  v-if="flowEdgeMissingNetAdmin"
+                  type="warning"
+                  :bordered="false"
+                  class="flow-edge-cap-alert"
+                >
+                  <n-flex align="center" justify="space-between" :size="8">
+                    <span>
+                      {{ t("container.container.flow_edge_missing_net_admin") }}
+                    </span>
+                    <n-button
+                      size="tiny"
+                      type="warning"
+                      secondary
+                      @click="ensureNetAdminCap"
+                    >
+                      {{ t("container.container.flow_edge_add_net_admin") }}
+                    </n-button>
+                  </n-flex>
+                </n-alert>
+              </n-flex>
+            </n-form-item-gi>
           </template>
         </n-grid>
 
@@ -657,6 +995,18 @@ async function handleSave() {
           </span>
         </div>
         <n-grid :cols="2" :x-gap="12">
+          <n-form-item-gi :label="t('container.container.hostname')">
+            <n-input
+              v-model:value="hostname"
+              :placeholder="t('container.container.hostname_placeholder')"
+            />
+          </n-form-item-gi>
+          <n-form-item-gi :label="t('container.container.working_dir')">
+            <n-input
+              v-model:value="workingDir"
+              :placeholder="t('container.container.working_dir_placeholder')"
+            />
+          </n-form-item-gi>
           <n-form-item-gi :label="t('container.container.entrypoint')">
             <n-input
               v-model:value="entrypointText"
@@ -672,6 +1022,19 @@ async function handleSave() {
               :autosize="{ minRows: 2, maxRows: 5 }"
               :placeholder="t('container.container.args_placeholder')"
             />
+          </n-form-item-gi>
+          <n-form-item-gi :label="t('container.container.shm_size_mb')">
+            <n-input-number
+              v-model:value="shmSizeMb"
+              :min="1"
+              :max="16384"
+              clearable
+              placeholder="64"
+              style="width: 100%"
+            />
+          </n-form-item-gi>
+          <n-form-item-gi :label="t('container.container.sync_timezone')">
+            <n-switch v-model:value="syncTimezone" />
           </n-form-item-gi>
         </n-grid>
 
@@ -749,11 +1112,68 @@ async function handleSave() {
             <n-checkbox v-model:checked="row.readonly">
               {{ t("container.container.mount_readonly") }}
             </n-checkbox>
+            <n-checkbox v-model:checked="row.create_source">
+              {{ t("container.container.mount_create_source") }}
+            </n-checkbox>
             <n-button
               size="small"
               quaternary
               type="error"
               @click="removeMountRow(idx)"
+            >
+              <template #icon><n-icon :component="TrashIcon" /></template>
+            </n-button>
+          </div>
+        </div>
+
+        <!-- Tmpfs Mounts -->
+        <div class="section-header">
+          <span class="section-title">
+            {{ t("container.container.tmpfs_section") }}
+            <span v-if="tmpfsRows.length" class="section-count">
+              {{ tmpfsRows.length }}
+            </span>
+          </span>
+          <n-button size="tiny" quaternary type="primary" @click="addTmpfsRow">
+            <template #icon><n-icon :component="AddIcon" /></template>
+            {{ t("container.container.add_tmpfs") }}
+          </n-button>
+        </div>
+        <div class="row-list">
+          <div
+            v-if="tmpfsRows.length === 0"
+            class="row-empty"
+            @click="addTmpfsRow"
+          >
+            {{ t("container.container.tmpfs_empty") }}
+          </div>
+          <div v-for="(row, idx) in tmpfsRows" :key="idx" class="tmpfs-row">
+            <n-input
+              v-model:value="row.target"
+              size="small"
+              :placeholder="t('container.container.tmpfs_target')"
+            />
+            <n-input-number
+              v-model:value="row.size_mb"
+              size="small"
+              :min="1"
+              :max="16384"
+              clearable
+              :placeholder="t('container.container.tmpfs_size_mb')"
+            />
+            <n-input
+              v-model:value="row.mode"
+              size="small"
+              :placeholder="t('container.container.tmpfs_mode')"
+            />
+            <n-checkbox v-model:checked="row.noexec">
+              {{ t("container.container.tmpfs_noexec") }}
+            </n-checkbox>
+            <n-button
+              size="small"
+              quaternary
+              type="error"
+              @click="removeTmpfsRow(idx)"
             >
               <template #icon><n-icon :component="TrashIcon" /></template>
             </n-button>
@@ -972,7 +1392,14 @@ async function handleSave() {
 
 .mount-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto 28px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto 28px;
+  gap: 8px;
+  align-items: center;
+}
+
+.tmpfs-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) 110px 100px auto 28px;
   gap: 8px;
   align-items: center;
 }
@@ -994,10 +1421,15 @@ async function handleSave() {
   opacity: 0.6;
 }
 
-.cap-hint {
+.cap-hint,
+.flow-edge-hint {
   font-size: 12px;
   line-height: 1.5;
   opacity: 0.6;
+}
+
+.flow-edge-cap-alert {
+  font-size: 12px;
 }
 
 .switch-item {

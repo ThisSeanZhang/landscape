@@ -387,6 +387,90 @@ mod tests {
         Record::from_rdata(hickory_proto::rr::Name::from_str(name).unwrap(), ttl, RData::A(A(addr)))
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_invalidations_report_one_removal_and_leave_other_types_alone() {
+        let handler = make_test_handler(vec![], vec![]);
+        let name = "invalidation.example.";
+        for ty in [RecordType::A, RecordType::AAAA] {
+            handler
+                .insert(
+                    name,
+                    ty,
+                    vec![],
+                    ResponseCode::NXDomain,
+                    &DnsRuntimeMarkInfo { mark: FlowMark::default(), priority: 0, qos: 0 },
+                    FilterResult::Unfilter,
+                    None,
+                    None,
+                )
+                .await;
+        }
+        let runtime = handler.snapshot.load_full();
+        let domain = Arc::new(ParsedDomain::new("InVaLiDaTiOn.Example").unwrap());
+        let barrier = Arc::new(tokio::sync::Barrier::new(4));
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..4 {
+            let (runtime, domain, barrier) = (runtime.clone(), domain.clone(), barrier.clone());
+            tasks.spawn(async move {
+                barrier.wait().await;
+                runtime.cache.invalidate_if_present(&domain, RecordType::A).await
+            });
+        }
+        let mut removals = 0;
+        while let Some(removed) = tasks.join_next().await {
+            removals += usize::from(removed.unwrap());
+        }
+        assert_eq!(removals, 1);
+        assert!(runtime.cache.lookup(&domain, RecordType::A).await.is_none());
+        assert!(runtime.cache.lookup(&domain, RecordType::AAAA).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn filtered_negative_hit_preserves_rcode_and_soa_without_mutating_the_cache() {
+        use crate::resolve::{answer::DnsAnswer, cache::CacheEntry};
+        use hickory_proto::rr::{
+            Name,
+            rdata::{CNAME, SOA},
+        };
+
+        let handler = make_test_handler(vec![], vec![]);
+        let domain = ParsedDomain::new("alias.example").unwrap();
+        let soa = Record::from_rdata(
+            Name::from_ascii("example.").unwrap(),
+            90,
+            RData::SOA(SOA::new(Name::root(), Name::root(), 1, 2, 3, 4, 40)),
+        );
+        let mut answer = DnsAnswer::negative(ResponseCode::NXDomain, Some(Box::new(soa)));
+        answer.records.push(Record::from_rdata(
+            domain.as_dns_name().clone(),
+            60,
+            RData::CNAME(CNAME(Name::from_ascii("missing.example.").unwrap())),
+        ));
+        let runtime = handler.snapshot.load_full();
+        runtime
+            .cache
+            .insert(CacheEntry {
+                domain_key: domain.raw_arc().clone(),
+                query_type: RecordType::A,
+                answer,
+                mark: DnsRuntimeMarkInfo { mark: FlowMark::default(), priority: 0, qos: 0 },
+                filter: FilterResult::OnlyIPv6,
+                matched_rule_id: None,
+                matched_rule_order: None,
+            })
+            .await;
+        let hit = handler.resolve_query(&domain, RecordType::A).await;
+        assert_eq!(hit.outcome, DnsOutcome::NxDomain);
+        assert!(hit.dns.records.is_empty());
+        assert_eq!(hit.dns.response_code, ResponseCode::NXDomain);
+        assert!((1..=5).contains(&hit.dns.soa.unwrap().ttl));
+        let raw = handler.check_domain(&domain, RecordType::A, false).await;
+        assert_eq!(raw.cache_records.unwrap().len(), 1);
+        let original = runtime.cache.get(&(domain.raw_arc().clone(), RecordType::A)).await.unwrap();
+        assert_eq!(original.answer.records[0].ttl, 60);
+        assert_eq!(original.answer.soa.as_ref().unwrap().ttl, 40);
+    }
+
     #[test]
     fn resolve_arpa_dispatches_by_second_level_label() {
         run_async_test(async {
@@ -738,6 +822,64 @@ mod tests {
         async fn wire_answer(handler: &DnsRequestHandler, req: &DnsRequest) -> Message {
             let message = handler.handle(req).await;
             Message::from_vec(&wire::encode_response(&message, req.edns_max_size)).unwrap()
+        }
+
+        #[tokio::test]
+        async fn mandatory_hint_loss_returns_and_caches_nodata() {
+            if !mark_supported_or_fail() {
+                return;
+            }
+            for ty in [RecordType::HTTPS, RecordType::SVCB] {
+                for (filter, binding) in [
+                    (FilterResult::Unfilter, "1 . mandatory=ipv4hint ipv4hint=192.168.1.1"),
+                    (FilterResult::Unfilter, "1 . mandatory=ipv6hint ipv6hint=fd00::1"),
+                    (
+                        FilterResult::OnlyIPv4,
+                        "1 . mandatory=ipv6hint ipv6hint=2606:4700:4700::1111",
+                    ),
+                    (FilterResult::OnlyIPv6, "1 . mandatory=ipv4hint ipv4hint=1.1.1.1"),
+                ] {
+                    let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+                    let mut rule = server_rule(&server, true);
+                    rule.resolve_mode.enable_ip_validation = Some(filter == FilterResult::Unfilter);
+                    rule.filter = filter.clone();
+                    let handler = make_test_handler(vec![rule], vec![]);
+                    let mut req = request();
+                    req.query_type = ty;
+                    let target = Name::from_ascii("service.example.com.").unwrap();
+                    let records = vec![
+                        Record::from_rdata(
+                            req.name.clone(),
+                            60,
+                            RData::CNAME(hickory_proto::rr::rdata::CNAME(target.clone())),
+                        ),
+                        Record::from_rdata(target, 60, RData::try_from_str(ty, binding).unwrap()),
+                    ];
+                    server.push_udp(ScriptedAction::Records(records.clone()));
+                    for _ in 0..2 {
+                        let message = wire_answer(&handler, &req).await;
+                        assert_eq!(message.metadata.response_code, ResponseCode::NoError);
+                        assert_eq!(message.answers.len(), 1);
+                        assert_eq!(message.answers[0].data, records[0].data);
+                    }
+                    assert_eq!(server.queries(), 1);
+                    let runtime = handler.snapshot.load_full();
+                    let key = (req.domain.raw_arc().clone(), ty);
+                    let cached = runtime.cache.get(&key).await.unwrap();
+                    assert!(cached.answer.is_negative);
+                    assert_eq!(cached.min_ttl, 5);
+
+                    // The admin view can bypass the family filter, but never IP validation.
+                    server.push_udp(ScriptedAction::Records(records));
+                    let report = handler.refresh_cache_entry(&req.domain, ty, false).await.unwrap();
+                    let expected = if filter == FilterResult::Unfilter { 1 } else { 2 };
+                    assert_eq!(report.records.unwrap().len(), expected);
+                    assert_eq!(report.cache_records.unwrap().len(), expected);
+                    assert_eq!(runtime.cache.get(&key).await.unwrap().min_ttl, 5);
+                    assert_eq!(wire_answer(&handler, &req).await.answers.len(), 1);
+                    assert_eq!(server.queries(), 2);
+                }
+            }
         }
 
         #[tokio::test]
@@ -1287,6 +1429,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cache_rebuild_shares_unchanged_items_and_reload_caps_original_age() {
+        let pool = Arc::new(ResolvePool::default());
+        let rule = DNSRuntimeRule { index: 10, ..test_runtime_rule() };
+        let init = || ChainDnsServerInitInfo {
+            dns_rules: vec![rule.clone()],
+            ..Default::default()
+        };
+        let handler = handler_with_pool(init(), &pool, Arc::new(NoopDnsResultSink));
+        let name = "cached-age.example.";
+        let key = (Arc::from(name), RecordType::A);
+        handler
+            .insert(
+                name,
+                RecordType::A,
+                vec![sample_a_record(name, 60, Ipv4Addr::LOCALHOST)],
+                ResponseCode::NoError,
+                &DnsRuntimeMarkInfo { mark: rule.mark, priority: 10, qos: 0 },
+                FilterResult::Unfilter,
+                Some(rule.id),
+                Some(rule.index),
+            )
+            .await;
+        let old = handler.snapshot.load_full();
+        let original = old.cache.get(&key).await.unwrap();
+        handler.renew_runtime_config(true).await;
+        let rebuilt = handler.snapshot.load_full();
+        let shared = rebuilt.cache.get(&key).await.unwrap();
+        assert!(Arc::ptr_eq(&original, &shared));
+
+        let mut aged = (*shared).clone();
+        aged.insert_time -= std::time::Duration::from_secs(u64::from(RULE_REFRESH_TTL_CAP));
+        rebuilt.cache.insert_raw(key.clone(), Arc::new(aged)).await;
+        assert!(rebuilt.cache.get(&key).await.is_some());
+        let (_, next) = DnsRequestHandler::test_engines_with_pool(init(), &pool);
+        handler.renew_dns_rules(next).await;
+        assert!(handler.snapshot.load_full().cache.get(&key).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn redirect_migration_preserves_passed_through_metadata_but_drops_address_entries() {
+        let handler = make_test_handler(vec![], vec![]);
+        let name = "redirected.example.";
+        for ty in [RecordType::A, RecordType::TXT] {
+            handler
+                .insert(
+                    name,
+                    ty,
+                    vec![],
+                    ResponseCode::NXDomain,
+                    &DnsRuntimeMarkInfo { mark: FlowMark::default(), priority: 0, qos: 0 },
+                    FilterResult::Unfilter,
+                    None,
+                    None,
+                )
+                .await;
+        }
+        let mut first = test_static_redirect_rule(name, vec![Ipv4Addr::LOCALHOST.into()], 30);
+        first.block_metadata_queries = false;
+        let (redirect, _) = DnsRequestHandler::test_engines_from_legacy(ChainDnsServerInitInfo {
+            redirect_rules: vec![first, test_static_redirect_rule(name, vec![], 30)],
+            ..Default::default()
+        });
+        handler.renew_redirect_rules(redirect).await;
+        let runtime = handler.snapshot.load_full();
+        let domain = ParsedDomain::new(name).unwrap();
+        assert!(runtime.cache.lookup(&domain, RecordType::A).await.is_none());
+        assert!(runtime.cache.lookup(&domain, RecordType::TXT).await.is_some());
+    }
+
+    #[tokio::test]
     async fn upstream_replaced_under_same_id_drops_answers_on_rule_reload() {
         let pool = Arc::new(ResolvePool::default());
         let rule = test_runtime_rule();
@@ -1537,6 +1749,34 @@ mod tests {
                     .is_none()
             );
         });
+    }
+
+    #[tokio::test]
+    async fn provider_fallthrough_resumes_at_dynamic_rule_and_preserves_metadata_pass_through() {
+        let name = "provider.example";
+        let mut dynamic = test_static_redirect_rule(name, vec![Ipv6Addr::LOCALHOST.into()], 42);
+        dynamic.redirect_id = None;
+        dynamic.dynamic_redirect_source = Some("docker:service".into());
+        dynamic.block_metadata_queries = false;
+        let handler = test_handler_with_local(
+            test_lan_hostname_config(),
+            Some(Arc::new(MockLocalAnswerProvider { addrs: vec![Ipv4Addr::LOCALHOST.into()] })),
+            vec![],
+            vec![
+                test_all_local_ips_redirect_rule(name, 17),
+                dynamic,
+                test_static_redirect_rule(name, vec![], 60),
+            ],
+        );
+        let domain = ParsedDomain::new(name).unwrap();
+        let v4 = handler.resolve_query(&domain, RecordType::A).await;
+        assert_eq!(v4.dns.records[0].ttl, 17);
+        let v6 = handler.resolve_query(&domain, RecordType::AAAA).await;
+        assert_eq!(v6.dns.records[0].ttl, 42);
+        let report = handler.check_domain(&domain, RecordType::AAAA, false).await;
+        assert_eq!(report.dynamic_redirect_source.as_deref(), Some("docker:service"));
+        assert!(report.redirect_id.is_none());
+        assert!(handler.lookup_redirects(&domain, RecordType::TXT).is_none());
     }
 
     #[test]

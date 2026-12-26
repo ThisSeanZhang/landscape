@@ -24,9 +24,15 @@ export function useWanLinkDraft(
   const { t } = useI18n();
   const link = ref(default_ethernet_link(target.iface_name));
   const ready = ref(false);
+  const revision = ref(0);
+
+  function reload() {
+    ready.value = false;
+    revision.value++;
+  }
 
   watch(
-    [show, () => target.linkId, () => target.iface_name],
+    [show, () => target.linkId, () => target.iface_name, revision],
     async ([open, id, iface], _, onCleanup) => {
       ready.value = false;
       if (!open) return;
@@ -53,5 +59,5 @@ export function useWanLinkDraft(
     },
     { immediate: true },
   );
-  return { link, ready };
+  return { link, ready, reload };
 }

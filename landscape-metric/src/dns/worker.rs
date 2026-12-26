@@ -17,9 +17,26 @@ use crate::runtime::WriteQueueStats;
 pub(crate) type DnsBatchTx = mpsc::Sender<Vec<DnsMetric>>;
 
 const DNS_BATCH_MAX_ROWS: usize = 500;
+/// Maximum ready events popped per ingestion batch before yielding back to `select!`.
+const DNS_INGEST_BATCH_CAP: usize = 512;
+/// Idle maintenance cadence to reclaim expired window frames when traffic stops.
+const DNS_WINDOW_EVICT_SECS: u64 = 60;
 /// DNS 落库间隔上限:write_flush_interval_secs 配置更大时,DNS 仍按此值兜底,
 /// 避免默认 30s 配置下 DNS 长时间滞留内存。
 const DNS_BATCH_FLUSH_TIMEOUT_SECS: u64 = 15;
+/// Safe upper bound (1 year) for timer intervals so extreme config values like `u64::MAX`
+/// cannot overflow `Instant` addition or Tokio's timer wheel.
+const MAX_TIMER_INTERVAL_SECS: u64 = 365 * 24 * 60 * 60;
+
+fn delayed_interval(secs: u64) -> tokio::time::Interval {
+    let period = Duration::from_secs(secs.clamp(1, MAX_TIMER_INTERVAL_SECS));
+    let now = tokio::time::Instant::now();
+    let start =
+        now.checked_add(period).unwrap_or_else(|| now + Duration::from_secs(DNS_WINDOW_EVICT_SECS));
+    let mut interval = tokio::time::interval_at(start, period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval
+}
 
 /// One history write. Both representations are committed or rolled back together.
 #[cfg_attr(not(any(feature = "metric-persistent", test)), allow(dead_code))]
@@ -62,10 +79,7 @@ pub(crate) async fn run_dns_writer(
     stats: WriteQueueStats,
     config: DnsMetricRuntimeConfig,
 ) {
-    let cleanup_interval_duration = Duration::from_secs(config.store.cleanup_interval_secs.max(1));
-    let mut cleanup_interval = tokio::time::interval(cleanup_interval_duration);
-    cleanup_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    cleanup_interval.tick().await;
+    let mut cleanup_interval = delayed_interval(config.store.cleanup_interval_secs);
 
     loop {
         tokio::select! {
@@ -122,19 +136,18 @@ pub(crate) async fn run_dns_worker(
     window: DnsRecentWindow,
     shutdown: CancellationToken,
 ) {
-    let flush_interval_duration = Duration::from_secs(
+    let mut flush_interval = delayed_interval(
         config.store.write_flush_interval_secs.clamp(1, DNS_BATCH_FLUSH_TIMEOUT_SECS),
     );
-
-    let mut flush_interval = tokio::time::interval(flush_interval_duration);
-    flush_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    flush_interval.tick().await;
+    let mut evict_interval = delayed_interval(DNS_WINDOW_EVICT_SECS);
 
     let mut history = writer_tx.as_ref().map(|writer| DnsHistoryBuffer {
         writer,
         stats: queue_stats,
         pending: Vec::new(),
     });
+    let mut batch_buf = Vec::with_capacity(DNS_INGEST_BATCH_CAP);
+
     let writer_closed = async {
         match &writer_tx {
             Some(tx) => tx.closed().await,
@@ -151,23 +164,47 @@ pub(crate) async fn run_dns_worker(
             _ = flush_interval.tick(), if history.is_some() => {
                 if let Some(buffer) = &mut history { buffer.flush(); }
             }
-            event = dns_rx.recv() => {
-                let Some(event) = event else { break };
-                let metric = window.record_event(event, now_ms());
-                if let Some(buffer) = &mut history && buffer.push(metric) {
-                    buffer.flush();
+            _ = evict_interval.tick() => {
+                window.evict_expired(now_ms());
+            }
+            count = dns_rx.recv_many(&mut batch_buf, DNS_INGEST_BATCH_CAP) => {
+                if count == 0 {
+                    break;
+                }
+                window.ingest_events(&batch_buf, now_ms());
+                if let Some(buffer) = &mut history {
+                    for ev in batch_buf.drain(..) {
+                        if buffer.push(ev.into_metric()) {
+                            buffer.flush();
+                        }
+                    }
+                } else {
+                    batch_buf.clear();
                 }
             }
         }
     }
 
     dns_rx.close();
-    while let Ok(event) = dns_rx.try_recv() {
-        let metric = window.record_event(event, now_ms());
-        if let Some(buffer) = &mut history
-            && buffer.push(metric)
-        {
-            buffer.flush_on_shutdown().await;
+    loop {
+        while batch_buf.len() < DNS_INGEST_BATCH_CAP {
+            match dns_rx.try_recv() {
+                Ok(next) => batch_buf.push(next),
+                Err(_) => break,
+            }
+        }
+        if batch_buf.is_empty() {
+            break;
+        }
+        window.ingest_events(&batch_buf, now_ms());
+        if let Some(buffer) = &mut history {
+            for ev in batch_buf.drain(..) {
+                if buffer.push(ev.into_metric()) {
+                    buffer.flush_on_shutdown().await;
+                }
+            }
+        } else {
+            batch_buf.clear();
         }
     }
     if let Some(buffer) = &mut history {
@@ -381,8 +418,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            window.range_parts(0, u64::MAX, None).counts.total_queries,
-            DNS_BATCH_MAX_ROWS as u64
+            window.lightweight_summary_range(0, u64::MAX, None).total_queries,
+            DNS_BATCH_MAX_ROWS
         );
         drop(tx);
         worker.await.unwrap();
@@ -471,5 +508,25 @@ mod tests {
         drop(dns_tx);
         worker.await.unwrap();
         assert_eq!(window.bucket_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn extreme_cleanup_interval_config_does_not_panic_writer() {
+        let sink = RecordingSink::default();
+        let writer_sink: Arc<dyn DnsMetricSink> = Arc::new(sink.clone());
+        let (writer_tx, writer_rx) = mpsc::channel::<Vec<DnsMetric>>(4);
+        let mut config = dns_config();
+        config.store.cleanup_interval_secs = u64::MAX;
+
+        let writer = tokio::spawn(run_dns_writer(
+            writer_sink,
+            writer_rx,
+            WriteQueueStats::default(),
+            config,
+        ));
+        writer_tx.send(vec![dns_metric(60_000)]).await.unwrap();
+        drop(writer_tx);
+        tokio::time::timeout(Duration::from_secs(5), writer).await.unwrap().unwrap();
+        assert_eq!(sink.batches.lock().unwrap().len(), 1);
     }
 }

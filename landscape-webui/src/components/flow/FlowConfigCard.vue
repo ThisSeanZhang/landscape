@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import type { ApiFlowConfig as FlowConfig } from "@landscape-router/types/api/schemas";
+import type {
+  ApiFlowConfig as FlowConfig,
+  ContainerDetail,
+} from "@landscape-router/types/api/schemas";
+import { list_containers } from "@/api/container/native";
 import FlowEditModal from "@/components/flow/FlowEditModal.vue";
 import DnsRuleDrawer from "@/components/dns/DnsRuleDrawer.vue";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
@@ -30,9 +34,18 @@ const show_edit = ref(false);
 const show_dns_rule = ref(false);
 const show_ip_rule = ref(false);
 const wan_links = ref<WanLink[]>([]);
+const native_containers = ref<ContainerDetail[]>([]);
 
 onMounted(async () => {
-  wan_links.value = await get_all_wan_links();
+  const hasNativeTarget = props.config.flow_targets.some(
+    (t) => t.target.t === "native_container",
+  );
+  const [links, containers] = await Promise.all([
+    get_all_wan_links(),
+    hasNativeTarget ? list_containers().catch(() => []) : Promise.resolve([]),
+  ]);
+  wan_links.value = links;
+  native_containers.value = containers;
 });
 
 async function refresh() {
@@ -191,6 +204,7 @@ const show_remark = computed(
           v-for="each in config.flow_targets"
           :item="each"
           :links="wan_links"
+          :containers="native_containers"
           :failover="config.balance_mode?.t === 'failover'"
         />
       </n-flex>

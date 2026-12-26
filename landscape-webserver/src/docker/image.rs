@@ -25,6 +25,7 @@ pub fn get_docker_images_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/images/tasks",
     tag = "Docker Images",
+    summary = "List Docker image pull tasks",
     operation_id = "get_docker_pull_tasks",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<PullImgTask>>))
 )]
@@ -38,6 +39,7 @@ async fn get_current_task(
     get,
     path = "/images",
     tag = "Docker Images",
+    summary = "List local Docker images",
     operation_id = "get_all_docker_images",
     responses((status = 200, description = "Success", body = inline(CommonApiResp<serde_json::Value>)))
 )]
@@ -55,6 +57,7 @@ async fn get_all_images(
     post,
     path = "/images/pull",
     tag = "Docker Images",
+    summary = "Pull a Docker image",
     operation_id = "pull_docker_image",
     request_body = PullImageReq,
     responses((status = 200, description = "Success"))
@@ -72,6 +75,7 @@ async fn pull_image_by_image_name(
     delete,
     path = "/images/{id}",
     tag = "Docker Images",
+    summary = "Delete a Docker image",
     operation_id = "delete_docker_image",
     params(("id" = String, Path, description = "Image ID")),
     responses((status = 200, description = "Success"))

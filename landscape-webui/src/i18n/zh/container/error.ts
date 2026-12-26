@@ -2,6 +2,8 @@ export default {
   "container.runtime_unavailable": "容器运行时不可用",
   "container.platform_unsupported": "不支持该容器平台",
   "container.invalid_config": "容器配置无效",
+  "container.mount_source_symlink":
+    "挂载源「{path}」包含符号链接，请改用宿主机上的实际路径{hint}",
   "container.not_found": "容器不存在",
   "container.create_failed": "创建容器失败",
   "container.start_failed": "启动容器失败",
@@ -10,6 +12,12 @@ export default {
   "container.list_failed": "获取容器列表失败",
   "container.image_pull_failed": "拉取镜像失败",
   "container.too_many_tasks": "并发拉取镜像任务过多，请稍后重试",
+  "container.image_task_not_found": "未找到该镜像拉取任务",
+  "container.image_import_failed":
+    "导入镜像归档失败，请确认文件为有效的 OCI 或 docker save 归档",
+  "container.registry_not_found": "未找到该容器镜像源",
+  "container.registry_name_already_exists": "容器镜像源名称已存在",
+  "container.registry_failed": "容器镜像源操作失败",
   "container.image_not_found": "镜像不存在",
   "container.image_in_use": "镜像仍被容器使用",
   "container.image_list_failed": "获取镜像列表失败",
@@ -23,4 +31,6 @@ export default {
   "container.name_already_exists": "容器名称已存在",
   "container.network_name_already_exists": "容器网络名称已存在",
   "container.bridge_name_already_exists": "容器网桥名称已被占用",
+  "container.file_not_found": "容器内的文件或目录不存在",
+  "container.file_access_failed": "无法读取该容器文件或目录",
 };

@@ -44,6 +44,10 @@ impl NetNsGuard {
         Self { name }
     }
 
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Enter this netns; the caller is restored to its previous netns on drop.
     ///
     /// NOTE: `/proc/thread-self/ns/net` is required — `/proc/self` refers to the

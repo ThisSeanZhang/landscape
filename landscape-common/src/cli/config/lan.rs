@@ -57,6 +57,7 @@ impl ConfigCliArgs {
             mode,
             enable_routing: enabled.contains(&"route-lan"),
             mac: None,
+            source: Default::default(),
             update_at: now,
         });
 

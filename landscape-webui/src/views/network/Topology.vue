@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PortSettingsIcon, RefreshIcon, TopologyIcon } from "@/icons";
+import { LockIcon, PortSettingsIcon, RefreshIcon, TopologyIcon } from "@/icons";
 import { useThemeVars } from "naive-ui";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
@@ -48,6 +48,15 @@ function setMode(next: TopologyMode) {
           }}
         </span>
       </div>
+
+      <n-button
+        size="small"
+        secondary
+        @click="router.push({ name: 'routes.portal-profiles' })"
+      >
+        <template #icon><n-icon :component="LockIcon" /></template>
+        {{ t("routes.portal-profiles") }}
+      </n-button>
 
       <div class="topology-page__controls">
         <n-button-group
@@ -114,6 +123,7 @@ function setMode(next: TopologyMode) {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  margin-inline-end: auto;
 }
 
 .topology-page__heading h2 {

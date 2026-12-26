@@ -160,6 +160,7 @@ async function save() {
         :key="direct.id"
         :network-id="direct.id"
         :iface="dev.name"
+        :hide-dhcpv4="direct.source === 'container'"
         @refresh="refresh"
       />
     </template>

@@ -29,6 +29,7 @@ pub fn get_ddns_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/ddns",
     tag = "DDNS",
+    summary = "List DDNS jobs",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<ApiDdnsJob>>))
 )]
 async fn list_ddns_jobs(State(app): State<LandscapeApp>) -> LandscapeApiResult<Vec<ApiDdnsJob>> {
@@ -41,6 +42,7 @@ async fn list_ddns_jobs(State(app): State<LandscapeApp>) -> LandscapeApiResult<V
     get,
     path = "/ddns/status",
     tag = "DDNS",
+    summary = "List DDNS job statuses",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<DdnsJobRuntime>>))
 )]
 async fn list_ddns_job_status(
@@ -55,6 +57,7 @@ async fn list_ddns_job_status(
     get,
     path = "/ddns/{id}",
     tag = "DDNS",
+    summary = "Get a DDNS job",
     params(("id" = Uuid, Path, description = "DDNS job ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<Option<ApiDdnsJob>>))
 )]
@@ -69,6 +72,7 @@ async fn get_ddns_job(
     post,
     path = "/ddns",
     tag = "DDNS",
+    summary = "Create a DDNS job",
     request_body = ApiDdnsJob,
     responses(
         (status = 200, description = "Success", body = CommonApiResp<ApiDdnsJob>),
@@ -88,6 +92,7 @@ async fn create_ddns_job(
     get,
     path = "/ddns/tasks",
     tag = "DDNS",
+    summary = "List DDNS synchronization tasks",
     responses((status = 200, description = "In-flight DDNS sync task progress", body = CommonApiResp<Vec<DdnsTaskProgress>>))
 )]
 async fn list_ddns_tasks(
@@ -100,6 +105,7 @@ async fn list_ddns_tasks(
     post,
     path = "/ddns/{id}/sync",
     tag = "DDNS",
+    summary = "Run a DDNS synchronization now",
     params(("id" = Uuid, Path, description = "DDNS job ID")),
     responses(
         (status = 200, description = "Sync triggered; poll /ddns/tasks for progress", body = CommonApiResp<DdnsJobRuntime>),
@@ -118,6 +124,7 @@ async fn trigger_ddns_job_sync(
     post,
     path = "/ddns/{id}/cancel",
     tag = "DDNS",
+    summary = "Cancel a DDNS synchronization",
     params(("id" = Uuid, Path, description = "DDNS job ID")),
     responses(
         (status = 200, description = "Cancel requested", body = CommonApiResp<DdnsJobRuntime>),
@@ -135,6 +142,7 @@ async fn cancel_ddns_job_sync(
     put,
     path = "/ddns/{id}",
     tag = "DDNS",
+    summary = "Update a DDNS job",
     params(("id" = Uuid, Path, description = "DDNS job ID")),
     request_body = ApiDdnsJob,
     responses(
@@ -157,6 +165,7 @@ async fn update_ddns_job(
     delete,
     path = "/ddns/{id}",
     tag = "DDNS",
+    summary = "Delete a DDNS job",
     params(("id" = Uuid, Path, description = "DDNS job ID")),
     responses(
         (status = 200, description = "Success"),

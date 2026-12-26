@@ -3,9 +3,10 @@ import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { useDashboardStore } from "@/stores/app/dashboard";
 import { EditIcon, LogoutIcon, MenuIcon, TerminalIcon } from "@/icons";
-import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
+import { clearAuthSession } from "@/lib/system/session";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { usePtyStore } from "@/stores/app/pty";
+import { useAuthSessionStore } from "@/stores/app/auth_session";
 import IntervalFetch from "./IntervalFetch.vue";
 import PresentationMode from "./PresentationMode.vue";
 import RouteTabs from "./RouteTabs.vue";
@@ -19,9 +20,10 @@ const route = useRoute();
 const dashboard = useDashboardStore();
 const frontEndStore = useFrontEndStore();
 const ptyStore = usePtyStore();
+const auth = useAuthSessionStore();
 
 function logout() {
-  localStorage.removeItem(LANDSCAPE_TOKEN_KEY);
+  clearAuthSession();
   frontEndStore.INSERT_USERNAME("");
   router.push("/login");
 }
@@ -40,7 +42,27 @@ function logout() {
       <template #icon><n-icon :component="MenuIcon" /></template>
     </n-button>
     <RouteTabs />
-    <n-flex align="center" :wrap="false" :size="5">
+    <n-flex align="center" :wrap="false" :size="mobile ? 2 : 5">
+      <n-tag
+        v-if="auth.session"
+        class="auth-mode"
+        :type="auth.session.mode === 'temporary' ? 'warning' : 'success'"
+        size="small"
+        :bordered="false"
+        :title="t('config.auth_method')"
+      >
+        {{ t(`config.auth_${auth.session.mode}${mobile ? "_short" : ""}`) }}
+      </n-tag>
+      <n-button
+        v-else-if="!auth.loading"
+        size="tiny"
+        type="warning"
+        secondary
+        :title="t('config.session_load_failed')"
+        @click="auth.load()"
+      >
+        {{ t(mobile ? "common.retry" : "config.retry_session") }}
+      </n-button>
       <template v-if="route.name === 'routes.dashboard'">
         <n-button
           circle
@@ -53,7 +75,7 @@ function logout() {
         >
           <template #icon><n-icon :component="EditIcon" /></template>
         </n-button>
-        <n-divider vertical style="margin: 0 3px" />
+        <n-divider v-if="!mobile" vertical style="margin: 0 3px" />
       </template>
       <PresentationMode />
       <n-button

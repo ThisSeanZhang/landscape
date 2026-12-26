@@ -5,7 +5,6 @@ use crate::{
     domain::iface::{CreateDevType, IfaceLifecycle, IfaceZoneType, NetworkIfaceConfig, WifiMode},
     domain::init::InitConfig,
     domain::lan::network::is_valid_member_name,
-    system::config::LandscapeConfig,
     utils::time::get_f64_timestamp,
 };
 
@@ -24,7 +23,7 @@ impl ConfigCliArgs {
         let now = get_f64_timestamp();
         let mut init = InitConfig { version: VERSION.to_string(), ..Default::default() };
 
-        self.apply_system_config(&mut init.config, &enabled)?;
+        self.apply_system_config(&mut init, &enabled)?;
         self.apply_wan_config(&mut init, &enabled, now)?;
         self.apply_lan_config(&mut init, &enabled, now)?;
         self.apply_external_ifaces(&mut init, now)?;
@@ -54,26 +53,47 @@ impl ConfigCliArgs {
 
     fn apply_system_config(
         &self,
-        config: &mut LandscapeConfig,
+        init: &mut InitConfig,
         enabled: &[&str],
     ) -> Result<(), ConfigCliError> {
+        let mut validated_user = None;
         if let Some(user) = &self.admin_user {
             if user.is_empty() {
                 return Err(ConfigCliError::EmptyAdminCredential("admin-user"));
             }
-            config.auth.admin_user = Some(user.clone());
+            if crate::system::auth::password::validate_username(user).is_err() {
+                return Err(ConfigCliError::InvalidAdminUsername(user.clone()));
+            }
+            validated_user = Some(user.clone());
         }
         if let Some(pass) = &self.admin_pass {
             if pass.is_empty() {
                 return Err(ConfigCliError::EmptyAdminCredential("admin-pass"));
             }
-            config.auth.admin_pass = Some(pass.clone());
+            if pass.len() > crate::system::auth::password::MAX_PASSWORD_BYTES {
+                return Err(ConfigCliError::AdminPasswordTooLong(
+                    crate::system::auth::password::MAX_PASSWORD_BYTES,
+                ));
+            }
+            let username =
+                validated_user.unwrap_or_else(|| crate::DEFAULT_ADMIN_USERNAME.to_string());
+            let hash = crate::system::auth::password::hash_password(pass)
+                .map_err(|e| ConfigCliError::AdminPasswordHash(e.to_string()))?;
+            init.users.push(crate::system::auth::UserAccount::new_super_admin(
+                username,
+                crate::DEFAULT_ADMIN_NICKNAME.to_string(),
+                hash,
+                false,
+            ));
+        } else if let Some(user) = validated_user {
+            // Only a non-secret username hint (no password provided).
+            init.config.auth.admin_user = Some(user);
         }
         // An omitted time setting inherits the runtime default.
         if enabled.contains(&"time") {
-            config.time.enabled = Some(true);
+            init.config.time.enabled = Some(true);
         } else if self.disable.iter().any(|service| service == "time") {
-            config.time.enabled = Some(false);
+            init.config.time.enabled = Some(false);
         }
         Ok(())
     }
@@ -376,18 +396,26 @@ mod tests {
     }
 
     #[test]
-    fn admin_credentials_land_in_config_auth() {
+    fn admin_credentials_land_in_hashed_users_without_plaintext() {
         let mut args = base_args();
         args.admin_user = Some("admin".to_string());
         args.admin_pass = Some("secret".to_string());
 
         let init = args.build_init_config().unwrap();
-        assert_eq!(init.config.auth.admin_user.as_deref(), Some("admin"));
-        assert_eq!(init.config.auth.admin_pass.as_deref(), Some("secret"));
+        assert_eq!(init.config.auth.admin_user, None);
+        assert_eq!(init.config.auth.admin_pass, None);
+        assert_eq!(init.users.len(), 1);
+        assert_eq!(init.users[0].username, "admin");
+        assert!(init.users[0].is_super_admin);
+        assert!(crate::system::auth::password::verify_password(
+            "secret",
+            &init.users[0].password_hash
+        ));
 
         let init = base_args().build_init_config().unwrap();
         assert_eq!(init.config.auth.admin_user, None);
         assert_eq!(init.config.auth.admin_pass, None);
+        assert!(init.users.is_empty());
     }
 
     #[test]
@@ -396,7 +424,20 @@ mod tests {
         args.admin_pass = Some("secret".to_string());
         let init = args.build_init_config().unwrap();
         assert_eq!(init.config.auth.admin_user, None);
-        assert_eq!(init.config.auth.admin_pass.as_deref(), Some("secret"));
+        assert_eq!(init.config.auth.admin_pass, None);
+        assert_eq!(init.users.len(), 1);
+        assert_eq!(init.users[0].username, crate::DEFAULT_ADMIN_USERNAME);
+        assert!(crate::system::auth::password::verify_password(
+            "secret",
+            &init.users[0].password_hash
+        ));
+
+        let mut user_only = base_args();
+        user_only.admin_user = Some("operator".to_string());
+        let init = user_only.build_init_config().unwrap();
+        assert_eq!(init.config.auth.admin_user.as_deref(), Some("operator"));
+        assert_eq!(init.config.auth.admin_pass, None);
+        assert!(init.users.is_empty());
     }
 
     #[test]

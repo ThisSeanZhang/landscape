@@ -23,6 +23,7 @@ pub fn get_dns_service_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/service",
     tag = "DNS Service",
+    summary = "Get DNS service status",
     operation_id = "get_dns_service_status",
     responses((status = 200, description = "Success", body = CommonApiResp<DnsServiceStatus>))
 )]
@@ -79,6 +80,7 @@ async fn get_dns_flow_status(
     post,
     path = "/service",
     tag = "DNS Service",
+    summary = "Start the DNS service",
     operation_id = "start_dns_service",
     responses((status = 200, description = "Success"))
 )]
@@ -91,6 +93,7 @@ async fn start_dns_service(State(state): State<LandscapeApp>) -> LandscapeApiRes
     delete,
     path = "/service",
     tag = "DNS Service",
+    summary = "Stop the DNS service",
     operation_id = "stop_dns_service",
     responses((status = 200, description = "Success"))
 )]

@@ -25,6 +25,7 @@ pub fn get_enrolled_device_config_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/check_invalid/{lan_network_id}",
     tag = "Enrolled Devices",
+    summary = "Find device bindings outside the LAN subnet",
     params(("lan_network_id" = uuid::Uuid, Path, description = "LAN network ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<EnrolledDevice>>))
 )]
@@ -58,6 +59,7 @@ async fn check_iface_validity(
     post,
     path = "/validate_ip",
     tag = "Enrolled Devices",
+    summary = "Check whether an IPv4 address belongs to a LAN subnet",
     request_body = ValidateIpPayload,
     responses((status = 200, description = "Success", body = CommonApiResp<bool>))
 )]
@@ -77,6 +79,7 @@ async fn handle_validate_ip(
     get,
     path = "/all",
     tag = "Enrolled Devices",
+    summary = "List enrolled devices",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<EnrolledDevice>>))
 )]
 async fn list_enrolled_devices(
@@ -90,6 +93,7 @@ async fn list_enrolled_devices(
     get,
     path = "/{id}",
     tag = "Enrolled Devices",
+    summary = "Get an enrolled device",
     params(("id" = Uuid, Path, description = "Enrolled device ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<Option<EnrolledDevice>>))
 )]
@@ -104,6 +108,7 @@ async fn get_enrolled_device(
     post,
     path = "/all",
     tag = "Enrolled Devices",
+    summary = "Enroll a device",
     request_body = EnrolledDevice,
     responses((status = 200, description = "Success"))
 )]
@@ -119,6 +124,7 @@ async fn push_enrolled_device(
     put,
     path = "/{id}",
     tag = "Enrolled Devices",
+    summary = "Update an enrolled device",
     params(("id" = Uuid, Path, description = "Enrolled device ID")),
     request_body = EnrolledDevice,
     responses((status = 200, description = "Success"))
@@ -137,6 +143,7 @@ async fn update_enrolled_device(
     delete,
     path = "/{id}",
     tag = "Enrolled Devices",
+    summary = "Remove an enrolled device",
     params(("id" = Uuid, Path, description = "Enrolled device ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]
@@ -150,6 +157,7 @@ async fn delete_enrolled_device(
 
 #[utoipa::path(
     get, path = "/tags", tag = "Enrolled Devices",
+    summary = "List device tags",
     responses((status = 200, description = "Device tags", body = CommonApiResp<Vec<DeviceTag>>))
 )]
 async fn list_device_tags(State(app): State<LandscapeApp>) -> LandscapeApiResult<Vec<DeviceTag>> {
@@ -158,6 +166,7 @@ async fn list_device_tags(State(app): State<LandscapeApp>) -> LandscapeApiResult
 
 #[utoipa::path(
     post, path = "/tags", tag = "Enrolled Devices", request_body = CreateDeviceTag,
+    summary = "Create a device tag",
     responses((status = 200, description = "Created tag", body = CommonApiResp<DeviceTag>))
 )]
 async fn create_device_tag(
@@ -170,6 +179,7 @@ async fn create_device_tag(
 
 #[utoipa::path(
     get, path = "/tags/{id}", tag = "Enrolled Devices",
+    summary = "Get a device tag",
     params(("id" = Uuid, Path, description = "Tag ID")),
     responses(
         (status = 200, description = "Device tag", body = CommonApiResp<DeviceTag>),
@@ -185,6 +195,7 @@ async fn get_device_tag(
 
 #[utoipa::path(
     put, path = "/tags/{id}", tag = "Enrolled Devices", request_body = DeviceTag,
+    summary = "Update a device tag",
     params(("id" = Uuid, Path, description = "Tag ID")),
     responses((status = 200, description = "Updated tag", body = CommonApiResp<DeviceTag>))
 )]
@@ -199,6 +210,7 @@ async fn update_device_tag(
 
 #[utoipa::path(
     delete, path = "/tags/{id}", tag = "Enrolled Devices",
+    summary = "Delete a device tag",
     params(("id" = Uuid, Path, description = "Tag ID")),
     responses((status = 200, description = "Tag removed from all devices"))
 )]

@@ -40,7 +40,7 @@ use landscape_common::{
         mark::{FlowMark, FlowMarkAction},
     },
     net::MacAddr,
-    route::{RouteTargetInfo, WanRouteTarget},
+    route::{RouteTargetInfo, RouteTargetKind, WanRouteTarget},
 };
 use libbpf_rs::{
     MapCore, MapFlags, ProgramInput, ProgramMut,
@@ -182,7 +182,7 @@ fn seed_rt4_cache_entry(
         mark_value,
         ifindex,
         has_mac: u8::from(has_mac),
-        is_docker: 0,
+        target_kind: 0,
         link_chain_id,
         ..Default::default()
     };
@@ -204,7 +204,7 @@ fn seed_rt6_cache_entry(
         mark_value,
         ifindex,
         has_mac: u8::from(has_mac),
-        is_docker: 0,
+        target_kind: 0,
         link_chain_id,
         ..Default::default()
     };
@@ -571,12 +571,12 @@ fn build_dns6_rules(total: usize) -> Vec<FlowMarkInfo> {
 fn seed_ecmp_slots_v4(skel: &BenchRouteSkel<'_>) {
     let mut wan1 = RouteTargetInfo::dummy(WAN1_IFINDEX, "ppp0", IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     wan1.mac = None;
-    wan1.is_docker = false;
+    wan1.kind = RouteTargetKind::WanLink;
     wan1.gateway_ip = IpAddr::V4(WAN_GW_V4);
 
     let mut wan2 = RouteTargetInfo::dummy(WAN2_IFINDEX, "ppp1", IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     wan2.mac = None;
-    wan2.is_docker = false;
+    wan2.kind = RouteTargetKind::WanLink;
     wan2.gateway_ip = IpAddr::V4(WAN_GW_V4);
 
     for flow_id in [0u32, 2, 3, 4] {
@@ -594,12 +594,12 @@ fn seed_ecmp_slots_v4(skel: &BenchRouteSkel<'_>) {
 fn seed_ecmp_slots_v6(skel: &BenchRouteSkel<'_>) {
     let mut wan1 = RouteTargetInfo::dummy(WAN1_IFINDEX, "ppp0", IpAddr::V6(Ipv6Addr::UNSPECIFIED));
     wan1.mac = None;
-    wan1.is_docker = false;
+    wan1.kind = RouteTargetKind::WanLink;
     wan1.gateway_ip = IpAddr::V6(wan_gw_v6());
 
     let mut wan2 = RouteTargetInfo::dummy(WAN2_IFINDEX, "ppp1", IpAddr::V6(Ipv6Addr::UNSPECIFIED));
     wan2.mac = None;
-    wan2.is_docker = false;
+    wan2.kind = RouteTargetKind::WanLink;
     wan2.gateway_ip = IpAddr::V6(wan_gw_v6());
 
     for flow_id in [0u32, 2, 3, 4] {

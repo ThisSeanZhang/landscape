@@ -1,4 +1,13 @@
 export default {
+  "wan_link.portal_profile_in_use":
+    "下列 WAN 仍引用此模板，请先解除绑定。{links}",
+  "wan_link.portal_profile_not_found": "找不到认证模板 {id}",
+  "wan_link.portal_profile_conflict": "认证模板名称 {name} 已存在",
+  "wan_link.portal.profile_version_conflict":
+    "认证模板已变更。请重新核对并确认最新的请求目标地址。",
+  "wan_link.portal.bindings_changed":
+    "关联的 WAN 已变更。请重新核对关联列表并确认后再保存。",
+  "wan_link.invalid_portal": "Portal 配置无效，{reason}",
   "wan_link.not_found": "找不到 WAN 链路 (ID: {0})",
   "wan_link.runtime_status_not_found": "找不到 WAN 链路的运行时状态 (ID: {0})",
   "wan_link.in_use":

@@ -45,6 +45,40 @@ fn vid_conflict(err: DbError, expected: u16) {
 }
 
 #[tokio::test]
+async fn auto_init_dhcp_conflict_rolls_back_new_ports_and_restores_existing_config() {
+    use landscape_common::domain::lan::dhcpv4::{DhcpConfigError, config::DHCPv4ServiceConfig};
+
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let lan = db.lan_network_store().insert(network(42)).await.unwrap().new;
+    let dhcp = db.dhcp_v4_server_store();
+    dhcp.insert(DHCPv4ServiceConfig::new(lan.id)).await.unwrap();
+    let mut saved = port("eth0");
+    saved.zone_type = IfaceZoneType::Undefined;
+    let saved = db.iface_store().insert(saved).await.unwrap().new;
+
+    // The existing DHCP pool conflicts only after both ports and memberships were written.
+    let error =
+        db.auto_init_ops().init_default_network(&[port("eth0"), port("eth1")]).await.unwrap_err();
+    assert!(matches!(
+        error,
+        DbError::Validation(ServiceConfigError::Dhcp(DhcpConfigError::IpConflict {
+            conflict_network_id, ..
+        })) if conflict_network_id == lan.id
+    ));
+
+    let ports = db.iface_store().list().await.unwrap();
+    assert_eq!(ports.len(), 1);
+    assert_eq!(ports[0].name, saved.name);
+    assert_eq!(ports[0].zone_type, saved.zone_type);
+    assert_eq!(ports[0].update_at, saved.update_at);
+    assert!(db.lan_network_member_store().list().await.unwrap().is_empty());
+    let servers = dhcp.list().await.unwrap();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].lan_network_id, lan.id);
+    assert_eq!(db.lan_network_store().list().await.unwrap(), vec![lan]);
+}
+
+#[tokio::test]
 async fn wire_vid_and_switch_vid_are_mutually_exclusive_in_both_directions() {
     let db = LandscapeDBServiceProvider::mem_test_db().await;
     let interfaces = db.iface_store();

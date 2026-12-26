@@ -136,7 +136,7 @@ impl DnsRequestHandler {
         message.metadata.authoritative = authoritative;
         message.metadata.truncation = dns.truncated;
         if let Some(soa) = dns.soa {
-            message.authorities.push(*soa);
+            message.authorities = vec![*soa];
         }
         message
     }

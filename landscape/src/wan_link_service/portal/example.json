@@ -1,0 +1,72 @@
+{
+  "name": "Example Portal",
+  "config": {
+    "t": "http",
+    "probe": {
+      "request": {
+        "method": "GET",
+        "url": "http://connectivity.example.com/generate_204"
+      },
+      "online": { "t": "status", "code": 204 },
+      "login_required": { "t": "status", "code": 302 },
+      "extract": {
+        "ssid": { "t": "location_query", "key": "ssid" },
+        "nas_ip": { "t": "location_query", "key": "nas_ip" }
+      }
+    },
+    "login": [
+      {
+        "name": "init",
+        "request": {
+          "method": "GET",
+          "url": "https://portal.example.com/portal/init",
+          "query": {
+            "ssid": "${probe.ssid}",
+            "nas_ip": "${probe.nas_ip}",
+            "ip": "${wan.ipv4}"
+          }
+        },
+        "extract": {
+          "realm": { "t": "json", "path": "/data/realm" }
+        }
+      },
+      {
+        "name": "login",
+        "request": {
+          "method": "POST",
+          "url": "https://portal.example.com/portal/auth/login",
+          "body": {
+            "t": "form",
+            "fields": {
+              "username": "${username}",
+              "password": "${password}",
+              "realm": "${init.realm}",
+              "ssid": "${probe.ssid}",
+              "nas_ip": "${probe.nas_ip}",
+              "ip": "${wan.ipv4}"
+            }
+          }
+        },
+        "expect": { "t": "json_eq", "path": "/code", "value": 0 },
+        "rejected": { "t": "json_eq", "path": "/code", "value": "invalid_credentials" }
+      }
+    ],
+    "keepalive": {
+      "interval_secs": 120,
+      "step": {
+        "name": "heartbeat",
+        "request": {
+          "method": "POST",
+          "url": "https://portal.example.com/portal/session/keepalive"
+        }
+      }
+    },
+    "logout": {
+      "name": "logout",
+      "request": {
+        "method": "POST",
+        "url": "https://portal.example.com/portal/auth/logout"
+      }
+    }
+  }
+}

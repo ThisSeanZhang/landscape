@@ -13,6 +13,7 @@ use crate::error::LandscapeApiResult;
     get,
     path = "/config/edit/ui",
     tag = "System Config",
+    summary = "Get editable Web UI settings",
     operation_id = "get_ui_config",
     responses((status = 200, description = "Success", body = CommonApiResp<GetUiConfigResponse>))
 )]
@@ -27,6 +28,7 @@ pub async fn get_ui_config(
     get,
     path = "/config/ui",
     tag = "System Config",
+    summary = "Get active Web UI settings",
     operation_id = "get_ui_config_fast",
     responses((status = 200, description = "Success", body = CommonApiResp<LandscapeUiConfig>))
 )]
@@ -41,6 +43,7 @@ pub async fn get_ui_config_fast(
     post,
     path = "/config/edit/ui",
     tag = "System Config",
+    summary = "Update Web UI settings",
     operation_id = "update_ui_config",
     request_body = UpdateUiConfigRequest,
     responses((status = 200, description = "Success"))

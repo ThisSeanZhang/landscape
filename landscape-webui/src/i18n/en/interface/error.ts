@@ -33,7 +33,17 @@ export default {
   "iface.invalid_cpu_balance_mask": "Invalid {field} CPU mask '{value}'",
   "iface.create_bridge_failed": "Failed to create bridge '{name}'",
   "iface.delete_bridge_failed": "Failed to delete bridge '{name}'",
-  "iface.create_vlan_failed": "Failed to create VLAN '{name}'",
+  "iface.vlan.create_vlan_kernel_unsupported":
+    "Failed to create VLAN '{name}': kernel VLAN support is unavailable (missing 8021q module or CONFIG_VLAN_8021Q). Run 'modprobe 8021q' on the host or use a kernel with VLAN support.",
+  "iface.vlan.create_vlan_permission_denied":
+    "Failed to create VLAN '{name}': permission denied ({detail}). Make sure Landscape is running as root.",
+  "iface.vlan.create_vlan_already_exists":
+    "Failed to create VLAN '{name}': an interface with the same name already exists.",
+  "iface.vlan.create_vlan_parent_not_found":
+    "Failed to create VLAN '{name}': parent interface not found.",
+  "iface.vlan.create_vlan_parent_down":
+    "Failed to create VLAN '{name}': parent interface is down.",
+  "iface.vlan.create_vlan_failed": "Failed to create VLAN '{name}': {detail}",
   "iface.delete_vlan_failed": "Failed to delete VLAN '{name}'",
   "iface.set_controller_failed":
     "Failed to update bridge controller for interface '{iface_name}'",

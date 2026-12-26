@@ -45,6 +45,8 @@ chrono = "0.4.45"
 arc-swap = "1.9.2"
 dashmap = "6.2.1"
 regex = "1.13.1"
+encoding_rs = "0.8.35"
+num-bigint = "0.4.8"
 libc = "0.2.190"
 nix = { version = "0.31.3" }
 sysctl = "0.7.1"
@@ -86,6 +88,8 @@ toml = "1.1.8"
 toml_edit = "0.25.17"
 bytes = "1.12.1"
 http = "1.5.0"
+httpdate = "1.0.3"
+url = "2.5.8"
 h2 = "0.4.20"
 deku = "0.20.3"
 zerocopy = "0.8.62"
@@ -104,6 +108,8 @@ pnet = { version = "0.35.0" }
 etherparse = "0.21.0"
 cidr = { version = "0.3.2" }
 idna = "1.1.0"
+percent-encoding = "2.3.2"
+form_urlencoded = "1.2.2"
 dhcproto = "0.15.0"
 reqwest = { version = "0.13.5", default-features = false, features = [
     "rustls",
@@ -113,7 +119,6 @@ hickory-server = "0.26.3"
 hickory-resolver = "0.26.3"
 hickory-proto = "0.26.3"
 quinn = { version = "0.11.12", features = ["runtime-tokio"] }
-zerotrie = { version = "0.2.5", features = ["alloc"] }
 aho-corasick = "1.1.5"
 ahash = "0.8.12"
 moka = { version = "0.12.16", features = ["future"] }
@@ -129,6 +134,9 @@ axum-extra = { version = "0.12.6", features = [
 ] }
 axum-server = "0.8.0"
 headers = "0.4.2"
+http-body-util = "0.1.4"
+hyper-rustls = { version = "0.27.9", default-features = false, features = ["http1", "tls12"] }
+hyper-util = { version = "0.1.20", features = ["client-legacy", "http1", "tokio"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = [
     "fs",
@@ -138,7 +146,7 @@ tower-http = { version = "0.7.1", features = [
 ] }
 utoipa = { version = "6.0.0", features = ["uuid", "openapi_extensions"] }
 utoipa-axum = "0.3.0"
-utoipa-scalar = { version = "0.4.0", features = ["axum"] }
+yaml_serde = "0.10.4"
 jsonwebtoken = { version = "11.1.0", features = ["rust_crypto"] }
 
 # ============================================================================
@@ -164,6 +172,7 @@ hmac = "0.13.0"
 subtle = "2.6.1"
 md-5 = "0.11.0"
 sha1 = "0.11.0"
+argon2 = "0.6.0"
 quick-xml = { version = "0.42.0", features = ["serialize"] }
 
 # ============================================================================
@@ -231,7 +240,6 @@ tar = { version = "0.4.46", features = ["xattr"] }
 flate2 = "1.1.9"
 zstd = "0.13.3"
 xattr = "1.6.1"
-portable-pty = { version = "0.9.0" }
 pingora = { version = "0.9.0", default-features = false, features = [
     "proxy",
     "lb",

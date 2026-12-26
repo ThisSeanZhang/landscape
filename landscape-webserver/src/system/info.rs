@@ -30,6 +30,7 @@ pub fn get_sys_info_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/info/net_dev",
     tag = "System Info",
+    summary = "List network devices detected by the system",
     operation_id = "get_net_dev",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<SysIface>>))
 )]
@@ -60,6 +61,7 @@ fn enabled_capabilities() -> Vec<Capability> {
     get,
     path = "/info/capabilities",
     tag = "System Info",
+    summary = "List features enabled in this build",
     operation_id = "get_capabilities",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<Capability>>))
 )]
@@ -71,6 +73,7 @@ async fn get_capabilities() -> LandscapeApiResult<Vec<Capability>> {
     get,
     path = "/info",
     tag = "System Info",
+    summary = "Get router system information",
     operation_id = "get_basic_sys_info",
     responses((status = 200, description = "Success", body = CommonApiResp<LandscapeSystemInfo>))
 )]
@@ -82,6 +85,7 @@ async fn basic_sys_info() -> LandscapeApiResult<LandscapeSystemInfo> {
     get,
     path = "/info/interval",
     tag = "System Info",
+    summary = "Get the latest system status snapshot",
     operation_id = "get_interval_fetch_info",
     responses((status = 200, description = "Success", body = CommonApiResp<LandscapeStatus>))
 )]
@@ -95,6 +99,7 @@ async fn interval_fetch_info(
     get,
     path = "/info/cpu_count",
     tag = "System Info",
+    summary = "Get the CPU count",
     operation_id = "get_cpu_count",
     responses((status = 200, description = "Success", body = CommonApiResp<usize>))
 )]
@@ -106,6 +111,7 @@ async fn get_cpu_count(State(service): State<SystemStatusService>) -> LandscapeA
     get,
     path = "/info/xdp_redirect_able",
     tag = "System Info",
+    summary = "List XDP redirect support by interface",
     operation_id = "get_xdp_redirect_able_all",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<XdpRedirectAbleInfo>>))
 )]
@@ -132,6 +138,7 @@ async fn get_xdp_redirect_able_all(
     get,
     path = "/info/xdp_redirect_able/{ifname}",
     tag = "System Info",
+    summary = "Check XDP redirect support for an interface",
     operation_id = "get_xdp_redirect_able",
     params(
         ("ifname" = String, Path, description = "Interface name")

@@ -99,12 +99,17 @@ run_lab_with_config() {
 
     # Share compiled dependencies, but stage each run's feature-specific executable separately.
     build_dir=${CARGO_BUILD_BUILD_DIR:-${CARGO_TARGET_DIR:-target}}
-    CARGO_BUILD_BUILD_DIR=$(realpath -m "$build_dir") cargo build --locked --profile fast \
+    export CARGO_BUILD_BUILD_DIR
+    CARGO_BUILD_BUILD_DIR=$(realpath -m "$build_dir")
+    cargo build --locked --profile fast \
         --target-dir "$work/artifacts" -p landscape-webserver --bin landscape-webserver "${case_cargo_args[@]}"
     binary="$work/artifacts/fast/landscape-webserver"
     cd "$work"
     mkdir build
     strip -o build/landscape-webserver "$binary"
+    if declare -F stage_lab_build >/dev/null; then
+        stage_lab_build "$work/build" "$work/artifacts/fast"
+    fi
     # Use the build host's resolver while fetching Debian packages. The lab nodes
     # themselves only have their point-to-point data links.
     docker build --target "${case_image_target:-lab}" --network host \

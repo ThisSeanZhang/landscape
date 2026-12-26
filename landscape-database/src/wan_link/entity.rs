@@ -14,7 +14,7 @@ pub type WanLinkConfigModel = Model;
 pub type WanLinkConfigEntity = Entity;
 pub type WanLinkConfigActiveModel = ActiveModel;
 
-#[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "wan_links")]
 #[cfg_attr(feature = "postgres", sea_orm(schema_name = "public"))]
 pub struct Model {
@@ -29,7 +29,21 @@ pub struct Model {
     pub firewall: DBJson,
     pub mss: DBJson,
     pub health_check: DBJson,
+    pub portal: DBJson,
     pub update_at: DBTimestamp,
+}
+
+impl std::fmt::Debug for Model {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Model")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("attach_iface_name", &self.attach_iface_name)
+            .field("link_chain_id", &self.link_chain_id)
+            .field("portal", &"<redacted>")
+            .field("update_at", &self.update_at)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -111,6 +125,7 @@ impl TryFromModel<Model> for WanLinkConfig {
             nat: decode_json(entity.nat, "nat")?,
             firewall: decode_json(entity.firewall, "firewall")?,
             mss: decode_json(entity.mss, "mss")?,
+            portal: decode_json(entity.portal, "portal")?,
             health_check: decode_json(entity.health_check, "health_check")?,
             update_at: entity.update_at,
         })
@@ -135,6 +150,11 @@ impl UpdateActiveModel<ActiveModel> for WanLinkConfig {
         active.nat = Set(serde_json::to_value(&self.nat).unwrap());
         active.firewall = Set(serde_json::to_value(&self.firewall).unwrap());
         active.mss = Set(serde_json::to_value(&self.mss).unwrap());
+        let mut portal = self.portal;
+        portal.expected_profile_update_at = None;
+        portal.credentials.has_password = false;
+        portal.credentials.clear_password = false;
+        active.portal = Set(serde_json::to_value(&portal).unwrap());
         active.health_check = Set(serde_json::to_value(&self.health_check).unwrap());
         active.update_at = Set(self.update_at);
     }
@@ -159,6 +179,7 @@ mod tests {
                 nat TEXT NOT NULL,
                 firewall TEXT NOT NULL,
                 mss TEXT NOT NULL,
+                portal TEXT NOT NULL DEFAULT '{}',
                 health_check TEXT NOT NULL DEFAULT '{}',
                 update_at REAL NOT NULL DEFAULT 0
             );
@@ -179,6 +200,18 @@ mod tests {
         .unwrap();
         config.link_chain_id = chain;
         config
+    }
+
+    #[tokio::test]
+    async fn portal_settings_survive_storage_and_missing_sections_default_to_disabled() {
+        let db = test_db().await;
+        let mut cfg = config("wan0", 0);
+        assert!(!cfg.portal.enable);
+        cfg.portal.credentials.password = Some("test".into());
+        cfg.portal.dns_servers.push(std::net::Ipv4Addr::LOCALHOST);
+        let saved = ActiveModel::from(cfg.clone()).insert(&db).await.unwrap();
+        assert!(!format!("{saved:?}").contains("test"));
+        assert_eq!(WanLinkConfig::try_from_model(saved).unwrap().portal, cfg.portal);
     }
 
     #[tokio::test]

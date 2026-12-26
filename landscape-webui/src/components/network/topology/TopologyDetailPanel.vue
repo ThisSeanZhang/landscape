@@ -27,10 +27,11 @@ import { get_wan_link_runtime_status } from "@/api/network/services/wan_link";
 import { isContainerBridge, NetDev } from "@/lib/network/dev";
 import {
   formatHealthRuntime,
-  formatIpcpDns,
   formatPdRuntime,
   formatServiceStatus,
+  formatPortalRuntime,
   formatV4Runtime,
+  upstreamDnsRows,
   type RuntimeDisplay,
   type RuntimeMask,
   type RuntimeT,
@@ -249,12 +250,20 @@ const runtime_rows = computed<RuntimeRow[]>(() => {
     rows.push({
       label: ppp ? "IPv4 · IPCP" : t("topology.panel.runtime_v4"),
       display: formatV4Runtime(address, runtime_rt, runtime_mask),
-      details: formatIpcpDns(address, runtime_rt, runtime_mask),
       time: v4_lease_secs(address) ?? connected_secs,
       time_label:
         connected_secs === undefined
           ? undefined
           : t("topology.panel.runtime_connected"),
+    });
+  }
+  rows.push(
+    ...upstreamDnsRows(snapshot.upstream_dns, runtime_rt, runtime_mask),
+  );
+  if (link.portal.enable && snapshot.portal) {
+    rows.push({
+      label: t("network.portal.title"),
+      display: formatPortalRuntime(snapshot.portal, runtime_rt),
     });
   }
   if (link.session.pd.enable) {

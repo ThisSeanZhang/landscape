@@ -22,4 +22,6 @@ export default {
   "lan_network.orphan_not_found": "该孤儿配置已被处理，请刷新页面。",
   "lan_network.service_exists": "目标 LAN 已有同类服务配置，请选择其他 LAN。",
   "lan_network.unknown_network": "找不到指定的 LAN，请重新选择。",
+  "lan_network.managed_by_container":
+    "该 LAN 由原生容器网络自动管理，请在容器网络页面进行修改或删除。",
 };

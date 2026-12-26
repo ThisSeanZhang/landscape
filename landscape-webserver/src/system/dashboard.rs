@@ -29,6 +29,7 @@ struct DashboardLayoutResponse {
 
 #[utoipa::path(
     get, path = "/dashboard/{profile}", tag = "Dashboard",
+    summary = "Get the layout for a dashboard profile",
     params(("profile" = DashboardProfile, Path)),
     responses((status = 200, description = "Success", body = CommonApiResp<DashboardLayoutResponse>))
 )]
@@ -43,6 +44,7 @@ async fn get_dashboard_layout(
 
 #[utoipa::path(
     put, path = "/dashboard/{profile}", tag = "Dashboard",
+    summary = "Save the layout for a dashboard profile",
     params(("profile" = DashboardProfile, Path)),
     request_body = DashboardLayout,
     responses((status = 200, description = "Success", body = CommonApiResp<DashboardLayout>), (status = 409, description = "Layout changed"))
@@ -63,6 +65,7 @@ struct ResetDashboardQuery {
 
 #[utoipa::path(
     delete, path = "/dashboard/{profile}", tag = "Dashboard",
+    summary = "Reset a dashboard profile to its default layout",
     params(("profile" = DashboardProfile, Path), ResetDashboardQuery),
     responses((status = 200, description = "Default layout restored"), (status = 409, description = "Layout changed"))
 )]

@@ -6,6 +6,9 @@ use landscape_macro::LdApiError;
 pub enum ConfigUpdateError {
     #[error(transparent)]
     #[api_error(transparent)]
+    Auth(#[from] crate::system::auth::AuthError),
+    #[error(transparent)]
+    #[api_error(transparent)]
     Password(#[from] crate::system::auth::PasswordChangeError),
     #[error(transparent)]
     #[api_error(transparent)]

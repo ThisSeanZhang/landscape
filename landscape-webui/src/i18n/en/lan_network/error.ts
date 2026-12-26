@@ -27,4 +27,6 @@ export default {
   "lan_network.service_exists":
     "The target LAN already has this service configured. Select another LAN.",
   "lan_network.unknown_network": "The selected LAN no longer exists.",
+  "lan_network.managed_by_container":
+    "This LAN is managed by a container network. Manage its lifecycle in Container Networks.",
 };

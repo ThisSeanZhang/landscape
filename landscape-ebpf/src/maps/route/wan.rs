@@ -114,7 +114,7 @@ fn classify_selector_change(
     // `compile_selector` deduplicates forwarding targets, so both slices hold
     // `n` unique `Route4TargetInfo` entries (`n <= ROUTE_MAX_TARGETS`). When
     // every active target and its forwarding attributes (`ifindex`, `has_mac`,
-    // `is_docker`, `link_chain_id`) stay identical, only the cumulative weight
+    // `target_kind`, `link_chain_id`) stay identical, only the cumulative weight
     // thresholds changed and existing L1/L2 cached flows can stay pinned.
     let same_target_set = cur_targets.iter().all(|t| next_targets.contains(t))
         && next_targets.iter().all(|t| cur_targets.contains(t));

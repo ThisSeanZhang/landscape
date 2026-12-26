@@ -2,6 +2,12 @@
 pub enum ConfigCliError {
     #[error("--{0} must not be empty when provided")]
     EmptyAdminCredential(&'static str),
+    #[error("--admin-user '{0}' is invalid (1-64 chars, no whitespace or control characters)")]
+    InvalidAdminUsername(String),
+    #[error("--admin-pass must be at most {0} bytes")]
+    AdminPasswordTooLong(usize),
+    #[error("failed to hash --admin-pass: {0}")]
+    AdminPasswordHash(String),
     #[error("invalid or reserved interface name '{0}' for --external-iface")]
     InvalidExternalIface(String),
     #[error("--external-iface '{0}' is already assigned to WAN or LAN")]

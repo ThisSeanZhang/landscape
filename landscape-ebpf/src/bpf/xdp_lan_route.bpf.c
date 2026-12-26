@@ -510,7 +510,7 @@ static __noinline int xdp_route4_search_cache_sub(struct xdp_md *ctx,
     if (target.is_pinned || target.ifindex != 0) {
         if (!target.ifindex) return XDP_DROP;
         *store_frag_out = true;
-        if (target.is_docker) {
+        if (route_target_kind_is_container(target.target_kind)) {
             xdp_set_docker_meta(ctx, target.mark_value, target.ifindex);
             return XDP_PASS;
         }
@@ -545,7 +545,7 @@ static __noinline int xdp_route6_search_cache_sub(struct xdp_md *ctx,
     if (target.is_pinned || target.ifindex != 0) {
         if (!target.ifindex) return XDP_DROP;
         *store_frag_out = true;
-        if (target.is_docker) {
+        if (route_target_kind_is_container(target.target_kind)) {
             xdp_set_docker_meta(ctx, target.mark_value, target.ifindex);
             return XDP_PASS;
         }
@@ -589,11 +589,11 @@ static __noinline int xdp_lan_route_v4_cold(struct xdp_md *ctx, struct route4_co
     if (likely(!cache_l2 || context->l4_protocol != 0U)) {
         rt4_write_entry_checked(context->saddr, context->daddr, context->sport, context->dport,
                                 context->l4_protocol, cache_l2, false, flow_mark, picked.ifindex,
-                                picked.has_mac, picked.is_docker, picked.link_chain_id, true, qos,
+                                picked.has_mac, picked.target_kind, picked.link_chain_id, true, qos,
                                 result->lan_gen, result->lan_rule_seq);
     }
 
-    if (picked.is_docker) {
+    if (route_target_kind_is_container(picked.target_kind)) {
         xdp_set_docker_meta(ctx, flow_mark, picked.ifindex);
         return XDP_PASS;
     }
@@ -631,11 +631,11 @@ static __noinline int xdp_lan_route_v6_cold(struct xdp_md *ctx, struct route6_co
     if (likely(!cache_l2 || context->l4_protocol != 0U)) {
         rt6_write_entry_checked(&context->saddr, &context->daddr, context->sport, context->dport,
                                 context->l4_protocol, cache_l2, false, flow_mark, picked.ifindex,
-                                picked.has_mac, picked.is_docker, picked.link_chain_id, true, qos,
+                                picked.has_mac, picked.target_kind, picked.link_chain_id, true, qos,
                                 result->lan_gen, result->lan_rule_seq);
     }
 
-    if (picked.is_docker) {
+    if (route_target_kind_is_container(picked.target_kind)) {
         xdp_set_docker_meta(ctx, flow_mark, picked.ifindex);
         return XDP_PASS;
     }

@@ -1,4 +1,3 @@
-use landscape_common::database::store::InternalConfigStore;
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -16,24 +15,26 @@ use colored::Colorize;
 use landscape::boot::{
     boot_check, log::init_logger, prepare_init_config_import, write_config_toml, write_init_lock,
 };
+use landscape::sys_service::auth_service::{
+    AuthService, CredentialFileLock, StartupLock, database_password_dir,
+    remove_initial_admin_password,
+};
 use landscape_common::{
     VERSION,
-    cli::web::{DbAction, LAND_ARGS, LAND_HOME_PATH, LandscapeAction},
+    cli::web::{DbAction, LAND_ARGS, LAND_HOME_PATH, LandscapeAction, WebCommArgs},
     cli::{ConfigCliArgs, ConfigCliError},
     concurrency::{runtime_thread_name_fn, spawn_task, task_label, thread_name},
     database::error::DbError,
     database::store::ConfigStore,
+    domain::iface::SysIface,
+    domain::init::InitConfig,
     system::config::RuntimeConfig,
-};
-use landscape_common::{
-    domain::init::InitConfig, domain::lan::dhcpv4::config::DHCPv4ServiceConfig,
 };
 use landscape_core::cert::build_tls_server_config_with_shared_resolver;
 use landscape_core::time::SyncTimeService;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use tokio::runtime::Builder as RuntimeBuilder;
 use tower_http::{compression::CompressionLayer, services::ServeDir, trace::TraceLayer};
-use utoipa_scalar::{Scalar, Servable};
 
 mod api;
 mod app;
@@ -99,14 +100,66 @@ pub enum StartupError {
     Cert(String),
     #[error("previous metric service is still stopping: {0}")]
     MetricStop(#[from] tokio::time::error::Elapsed),
+    #[error("failed to serialize OpenAPI documents: {0}")]
+    OpenApi(anyhow::Error),
     #[error("config: {0}")]
     Config(String),
+    #[error(transparent)]
+    AuthCli(#[from] landscape::sys_service::auth_service::AuthCliError),
+}
+
+struct StartupFiles {
+    lock_exists: bool,
+    init_exists: bool,
+    db_exists: bool,
+    init_config: Option<InitConfig>,
+}
+
+impl StartupFiles {
+    fn load(home_path: &Path, args: WebCommArgs) -> Result<(RuntimeConfig, Self), StartupError> {
+        // RuntimeConfig creates the default SQLite file, so check for a fresh install first.
+        let files = Self {
+            lock_exists: home_path.join(landscape_common::INIT_LOCK_FILE_NAME).exists(),
+            init_exists: home_path.join(landscape_common::INIT_FILE_NAME).exists(),
+            db_exists: home_path.join(landscape_common::LANDSCAPE_DB_SQLITE_NAME).exists(),
+            init_config: if args.action.is_none() { boot_check(home_path)? } else { None },
+        };
+        let config = RuntimeConfig::new_with_file_config(
+            args,
+            files
+                .init_config
+                .as_ref()
+                .filter(|_| files.init_exists)
+                .map(|init| init.config.clone()),
+        );
+        Ok((config, files))
+    }
+
+    fn should_auto_init(&self) -> bool {
+        let mut reasons = vec![];
+        if self.lock_exists {
+            reasons.push(format!("lock file ({}) exists", landscape_common::INIT_LOCK_FILE_NAME));
+        }
+        if self.init_exists {
+            reasons.push(format!("init toml ({}) exists", landscape_common::INIT_FILE_NAME));
+        }
+        if self.db_exists {
+            reasons
+                .push(format!("database ({}) exists", landscape_common::LANDSCAPE_DB_SQLITE_NAME));
+        }
+        if !reasons.is_empty() {
+            tracing::info!("Auto init skipped: {}.", reasons.join(", "));
+            return false;
+        }
+        true
+    }
 }
 
 async fn prepare_startup_init(
     home_path: &Path,
     config: &RuntimeConfig,
     init_config_to_import: Option<InitConfig>,
+    auto_init: AutoInitOutcome,
 ) -> Result<LandscapeDBServiceProvider, StartupError> {
     let startup_start = Instant::now();
 
@@ -118,6 +171,14 @@ async fn prepare_startup_init(
             value
         }};
     }
+
+    let (needs_lock, init_config_to_import) = match auto_init {
+        AutoInitOutcome::Skipped => (init_config_to_import.is_some(), init_config_to_import),
+        AutoInitOutcome::Applied(provider) => return Ok(provider),
+        // Finish the fresh boot without importing an empty snapshot into a custom DB.
+        // A missing lock would reset any configuration saved before the next boot.
+        AutoInitOutcome::NoEligibleInterfaces => (true, None),
+    };
 
     // Validate the same candidate as upload preflight, before opening the live
     // database or replacing any configuration files and initialization lock.
@@ -133,27 +194,69 @@ async fn prepare_startup_init(
         .filter(|init_config| !init_config.version.is_empty())
         .map(|init_config| init_config.config.clone());
 
-    let crypto_provider = rustls::crypto::ring::default_provider();
-    crypto_provider.install_default().unwrap();
-
-    let db_store_provider = startup_phase!(
-        "db_store_provider.new",
-        LandscapeDBServiceProvider::new(&config.store).await?
-    );
+    // A normal restart has an existing initialization lock. A fresh install
+    // or an explicit initialization must keep its own provisioning policy.
+    let db_store_provider = startup_phase!("db_store_provider.new", {
+        if needs_lock {
+            LandscapeDBServiceProvider::new(&config.store).await?
+        } else {
+            LandscapeDBServiceProvider::open_existing_installation(
+                &config.store,
+                AuthService::legacy_admin(home_path, &config.auth),
+            )
+            .await?
+        }
+    });
 
     if let Some(init_config) = init_config_to_import {
-        startup_phase!("db_store_provider.truncate_and_fit_from", {
-            db_store_provider
-                .truncate_and_fit_from_before_commit(init_config, || {
-                    if let Some(config) = init_file_config_to_persist {
-                        write_config_toml(home_path, config)
-                            .map_err(|e| DbError::Internal(e.to_string()))?;
-                    }
-                    Ok(())
-                })
-                .await?
+        // Hold CredentialFileLock across snapshot replacement and initial_admin_password
+        // cleanup so concurrent CLI `reset-password` calls serialize strictly before or after.
+        let _cred_lock = CredentialFileLock::acquire(home_path).await.map_err(DbError::Io)?;
+        let password_dir = database_password_dir(home_path, &db_store_provider).await?;
+
+        // When neither `landscape_init.lock` nor `landscape_init.toml` exists (implicit empty
+        // `InitConfig::default()`), atomically check inside the SQLite write transaction whether
+        // the DB only holds pre-boot `landscape auth reset-password` state so concurrent CLI
+        // provisioning cannot be erased between check and truncate.
+        let is_implicit_empty = init_config.version.is_empty()
+            && init_config.users.is_empty()
+            && init_config.system_settings.is_empty();
+
+        let replaced = if is_implicit_empty {
+            startup_phase!(
+                "db_store_provider.replace_implicit_empty_snapshot_unless_cli_preprovisioned",
+                db_store_provider
+                    .replace_implicit_empty_snapshot_unless_cli_preprovisioned(init_config)
+                    .await?
+            )
+        } else {
+            startup_phase!("db_store_provider.truncate_and_fit_from", {
+                db_store_provider
+                    .truncate_and_fit_from_before_commit(init_config, || {
+                        if let Some(config) = init_file_config_to_persist {
+                            write_config_toml(home_path, config)
+                                .map_err(|e| DbError::Internal(e.to_string()))?;
+                        }
+                        Ok(())
+                    })
+                    .await?
+            });
+            true
+        };
+
+        if replaced && let Err(e) = remove_initial_admin_password(&password_dir) {
+            tracing::warn!(
+                "failed to remove stale initial_admin_password after init config import: {e}"
+            );
+        }
+    }
+
+    if needs_lock {
+        startup_phase!("write_init_lock", {
+            // An external database and terminal logging can leave the config directory absent.
+            std::fs::create_dir_all(home_path).map_err(landscape::boot::BootError::Io)?;
+            write_init_lock(home_path)?
         });
-        startup_phase!("write_init_lock", write_init_lock(home_path)?);
     }
 
     Ok(db_store_provider)
@@ -197,7 +300,7 @@ async fn run_system(
 
     let serve_dir = ServeDir::new(&config.web.web_root).not_found_service(service);
 
-    auth::output_sys_token(&config.auth).await;
+    auth::output_sys_token(&auth_share).await;
     // Build OpenApiRouter for each domain, then split into plain Router + discard local spec
     let (interfaces_router, _) = openapi::build_interfaces_openapi_router().split_for_parts();
     let (system_router, _) = openapi::build_system_openapi_router().split_for_parts();
@@ -215,7 +318,6 @@ async fn run_system(
     let (metrics_router, _) = openapi::build_metrics_openapi_router().split_for_parts();
     let (self_monitor_router, _) = openapi::build_self_monitor_openapi_router().split_for_parts();
     let (gateway_router, _) = openapi::build_gateway_openapi_router().split_for_parts();
-    let openapi = openapi::build_full_openapi_spec();
 
     // /api/v1 — all authenticated HTTP routes (Bearer token)
     let v1_route = Router::new()
@@ -257,47 +359,9 @@ async fn run_system(
     let api_route = Router::new()
         .nest("/v1", v1_route)
         .nest("/ws", ws_route)
-        .nest("/auth", auth::get_auth_route(auth_share))
-        .merge(Scalar::with_url("/docs", openapi).custom_html(
-            r#"<!doctype html>
-<html>
-<head>
-    <title>Landscape API Docs</title>
-    <meta charset="utf-8"/>
-    <meta name="viewport" content="width=device-width, initial-scale=1"/>
-    <link rel="stylesheet" href="/scalar/style.css"/>
-    <style>
-        .home-btn {
-            position: fixed;
-            top: 12px;
-            right: 24px;
-            z-index: 9999;
-            padding: 6px 16px;
-            background: #3451b2;
-            color: #fff;
-            border: none;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 14px;
-            text-decoration: none;
-            line-height: 1.5;
-        }
-        .home-btn:hover {
-            background: #2c3e8f;
-        }
-    </style>
-</head>
-<body>
-<a class="home-btn" href="/">Home</a>
-<script
-        id="api-reference"
-        type="application/json">
-    $spec
-</script>
-<script src="/scalar/standalone.js"></script>
-</body>
-</html>"#,
-        ));
+        .nest("/auth", auth::get_auth_route(auth_share.clone()))
+        .merge(openapi::documentation_router(auth_share).map_err(StartupError::OpenApi)?)
+        .fallback(|| async { StatusCode::NOT_FOUND });
     let app = Router::new()
         .nest("/api", api_route)
         // .nest("/sock", sockets_route)
@@ -382,90 +446,138 @@ async fn async_main() -> Result<(), StartupError> {
     }
 
     let home_path = LAND_HOME_PATH.clone();
-    let lock_exists = home_path.join(landscape_common::INIT_LOCK_FILE_NAME).exists();
-    let init_exists = home_path.join(landscape_common::INIT_FILE_NAME).exists();
-    let db_exists = home_path.join(landscape_common::LANDSCAPE_DB_SQLITE_NAME).exists();
-    let init_config_to_import = if args.action.is_none() { boot_check(&home_path)? } else { None };
-    let config = RuntimeConfig::new_with_file_config(
-        args.clone(),
-        init_config_to_import
-            .as_ref()
-            .filter(|_| init_exists)
-            .map(|init_config| init_config.config.clone()),
-    );
+
+    // Auth CLI subcommands operate directly on SQLite and home_path without
+    // creating landscape_db.sqlite on `auth info`, starting eBPF, time sync,
+    // auto-init, or printing the daemon banner.
+    if let Some(LandscapeAction::Auth(auth_args)) = &args.action {
+        return auth::cli::run_cli(&home_path, &args, auth_args).await.map_err(StartupError::from);
+    }
+
+    // Capture file existence only after any pre-boot reset has finished
+    // migrating and provisioning. Otherwise --auto can see a half-built DB.
+    let startup_lock = StartupLock::acquire(&home_path).await.map_err(DbError::Io)?;
+    let (config, files) = StartupFiles::load(&home_path, args.clone())?;
 
     if let Err(e) = init_logger(config.log.clone()) {
         panic!("init log error: {e:?}");
     }
 
-    let time_service = SyncTimeService::start(config.time.clone());
-
-    let mut init_config_to_import = init_config_to_import;
-    if config.auto {
-        if lock_exists || init_exists || db_exists {
-            let mut reasons = vec![];
-            if lock_exists {
-                reasons
-                    .push(format!("lock file ({}) exists", landscape_common::INIT_LOCK_FILE_NAME));
-            }
-            if init_exists {
-                reasons.push(format!("init toml ({}) exists", landscape_common::INIT_FILE_NAME));
-            }
-            if db_exists {
-                reasons.push(format!(
-                    "database ({}) exists",
-                    landscape_common::LANDSCAPE_DB_SQLITE_NAME
-                ));
-            }
-            tracing::info!("Auto init skipped: {}.", reasons.join(", "));
-        } else {
-            do_auto_init(&home_path, &config).await?;
-            init_config_to_import = None;
-        }
+    if let Some(action) = &args.action {
+        return run_db_action(&config, action).await;
     }
 
+    let time_service = SyncTimeService::start(config.time.clone());
+
+    let auto_init = do_auto_init(&home_path, &config, &files, landscape::get_all_devices()).await?;
     banner(&config);
 
-    if let Some(action) = &args.action {
-        match action {
-            LandscapeAction::Db { action, rollback, times } => match action {
-                Some(DbAction::Rollback) => {
-                    landscape_database::provider::rollback_interactive(&config.store)
-                        .await
-                        .map_err(StartupError::from)
-                }
-                None if *rollback || times.is_some() => {
-                    tracing::warn!(
-                        "Using deprecated step-based database action. Prefer `landscape db rollback`."
-                    );
-                    landscape_database::provider::db_action(
-                        &config.store,
-                        rollback,
-                        &times.unwrap_or(1),
-                    )
+    rustls::crypto::ring::default_provider().install_default().unwrap();
+    let db_store_provider =
+        prepare_startup_init(&home_path, &config, files.init_config, auto_init).await?;
+    drop(startup_lock);
+    run_system(home_path, config, db_store_provider, time_service).await
+}
+
+async fn run_db_action(
+    config: &RuntimeConfig,
+    action: &LandscapeAction,
+) -> Result<(), StartupError> {
+    match action {
+        LandscapeAction::Db { action, rollback, times } => match action {
+            Some(DbAction::Rollback) => {
+                landscape_database::provider::rollback_interactive(&config.store)
                     .await
                     .map_err(StartupError::from)
-                }
-                None => {
-                    eprintln!(
-                        "No database action selected. Use `landscape db rollback` for interactive rollback."
-                    );
-                    Ok(())
-                }
-            },
-            // Handled (and returned early) before this point.
-            LandscapeAction::Config(_) | LandscapeAction::Geo(_) => Ok(()),
-        }
-    } else {
-        let db_store_provider =
-            prepare_startup_init(&home_path, &config, init_config_to_import).await?;
-        run_system(home_path, config, db_store_provider, time_service).await
+            }
+            None if *rollback || times.is_some() => {
+                tracing::warn!(
+                    "Using deprecated step-based database action. Prefer `landscape db rollback`."
+                );
+                landscape_database::provider::db_action(
+                    &config.store,
+                    rollback,
+                    &times.unwrap_or(1),
+                )
+                .await
+                .map_err(StartupError::from)
+            }
+            None => {
+                eprintln!(
+                    "No database action selected. Use `landscape db rollback` for interactive rollback."
+                );
+                Ok(())
+            }
+        },
+        // Handled (and returned early) before this point.
+        LandscapeAction::Config(_) | LandscapeAction::Geo(_) | LandscapeAction::Auth(_) => Ok(()),
     }
 }
 
-async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(), StartupError> {
+enum AutoInitOutcome {
+    Skipped,
+    Applied(LandscapeDBServiceProvider),
+    NoEligibleInterfaces,
+}
+
+/// Returns true when the database only contains users/bootstrap state created
+/// by pre-boot `landscape auth reset-password` and has never booted a daemon
+/// or stored any network configuration yet.
+async fn is_auth_only_preprovisioned_db(
+    store: &LandscapeDBServiceProvider,
+) -> Result<bool, DbError> {
+    use landscape_common::system::auth::{
+        AUTH_BOOTSTRAP_SETTING_KEY, AuthBootstrapSource, AuthBootstrapState,
+        JWT_SIGNING_KEY_PURPOSE,
+    };
+    let Some((state, _)) =
+        store.get_system_setting_typed::<AuthBootstrapState>(AUTH_BOOTSTRAP_SETTING_KEY).await?
+    else {
+        return Ok(false);
+    };
+    if state.source != AuthBootstrapSource::Cli {
+        return Ok(false);
+    }
+    if !store.list_auth_signing_keys(JWT_SIGNING_KEY_PURPOSE).await?.is_empty() {
+        return Ok(false);
+    }
+    if store.user_store().count().await? == 0 {
+        return Ok(false);
+    }
+    Ok(store.iface_store().list().await?.is_empty()
+        && store.lan_network_store().list().await?.is_empty()
+        && store.wan_link_store().list().await?.is_empty())
+}
+
+async fn do_auto_init(
+    home_path: &Path,
+    config: &RuntimeConfig,
+    files: &StartupFiles,
+    devices: impl Future<Output = Vec<SysIface>>,
+) -> Result<AutoInitOutcome, StartupError> {
+    if !config.auto {
+        return Ok(AutoInitOutcome::Skipped);
+    }
+
+    let existing_auth_only_db = if !files.should_auto_init() {
+        // Allow `--auto` when the only reason `landscape_db.sqlite` already exists
+        // is a pre-boot `landscape auth reset-password` (no lock/init file, no network tables).
+        if !files.lock_exists && !files.init_exists && files.db_exists {
+            let db = LandscapeDBServiceProvider::new(&config.store).await?;
+            if is_auth_only_preprovisioned_db(&db).await? {
+                Some(db)
+            } else {
+                return Ok(AutoInitOutcome::Skipped);
+            }
+        } else {
+            return Ok(AutoInitOutcome::Skipped);
+        }
+    } else {
+        None
+    };
+
     let mut interface_map = HashMap::new();
-    let devs = landscape::get_all_devices().await;
+    let devs = devices.await;
     tracing::info!("Discovered {} total interfaces.", devs.len());
     for dev in devs {
         interface_map.insert(dev.iface_name.clone(), dev);
@@ -473,52 +585,19 @@ async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(),
 
     let default_configs = landscape::gen_default_config(&interface_map);
     if default_configs.is_empty() {
-        tracing::warn!("Auto init: no physical interfaces found.");
-        return Ok(());
+        tracing::warn!("Auto init: no eligible physical interfaces found.");
+        return Ok(AutoInitOutcome::NoEligibleInterfaces);
     }
 
-    let db_store_provider = LandscapeDBServiceProvider::new(&config.store).await?;
-    // Persist the default network, members and services with the same UUID.
-    use landscape_common::domain::lan::network::{LanNetworkConfig, LanNetworkMemberConfig};
-    let lan_network_id = uuid::Uuid::new_v4();
-    let now = landscape_common::utils::time::get_f64_timestamp();
-    let name = landscape_common::LANDSCAPE_DEFAULT_LAN_NAME.to_string();
-    let store = db_store_provider.iface_store();
-    for cfg in &default_configs {
-        store.upsert_unchecked(cfg.clone()).await?;
-    }
-    db_store_provider
-        .lan_network_store()
-        .insert(LanNetworkConfig {
-            id: lan_network_id,
-            name: name.clone(),
-            mode: landscape_common::domain::lan::network::LanNetworkMode::Interface {
-                iface_name: name,
-                create_bridge: true,
-            },
-            enable_routing: true,
-            mac: None,
-            update_at: now,
-        })
-        .await?;
-    let members = default_configs
-        .into_iter()
-        .map(|c| LanNetworkMemberConfig {
-            lan_network_id,
-            iface_name: c.name,
-            tagged: false,
-            update_at: now,
-        })
-        .collect();
-    db_store_provider.lan_network_member_store().insert_many(members).await?;
-    db_store_provider
-        .dhcp_v4_server_store()
-        .insert(DHCPv4ServiceConfig::new(lan_network_id))
-        .await?;
+    let db_store_provider = match existing_auth_only_db {
+        Some(db) => db,
+        None => LandscapeDBServiceProvider::new(&config.store).await?,
+    };
+    db_store_provider.auto_init_ops().init_default_network(&default_configs).await?;
     write_init_lock(home_path)?;
 
     tracing::info!("Auto init: LAN network and DHCP configuration saved to database.");
-    Ok(())
+    Ok(AutoInitOutcome::Applied(db_store_provider))
 }
 
 async fn shutdown_signal() {

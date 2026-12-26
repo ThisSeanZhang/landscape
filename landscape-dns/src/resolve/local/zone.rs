@@ -29,7 +29,7 @@ fn strip_zone_suffix<'a>(name: &'a str, suffix: &str) -> Option<Option<&'a str>>
     if suffix.is_empty() || name.len() < suffix.len() {
         return None;
     }
-    let (rest, tail) = name.split_at(name.len() - suffix.len());
+    let (rest, tail) = name.split_at_checked(name.len() - suffix.len())?;
     if !tail.eq_ignore_ascii_case(suffix) {
         return None;
     }

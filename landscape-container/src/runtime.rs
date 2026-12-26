@@ -32,7 +32,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     os::{
-        fd::OwnedFd,
+        fd::{AsRawFd as _, OwnedFd},
         unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     },
     path::{Path, PathBuf},
@@ -64,7 +64,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{
     bundle::{
-        self, BundleOptions, remove_container_dir, teardown_runtime_dir, validate_container_id,
+        self, BundleOptions, dir_disk_usage_bytes, remove_container_dir, reset_writable_layer,
+        teardown_runtime_dir, validate_container_id,
     },
     error::{ContainerError, ContainerResult},
     image::PulledImage,
@@ -111,11 +112,22 @@ pub struct ContainerStateInfo {
     pub created: Option<String>,
 }
 
+/// Live cgroup v2 resource usage snapshot read from `/sys/fs/cgroup`.
+#[derive(Debug, Clone, Default)]
+pub struct ContainerCgroupStats {
+    pub memory_current_bytes: Option<u64>,
+    pub memory_limit_bytes: Option<u64>,
+    pub pids_current: Option<u64>,
+    pub pids_limit: Option<u64>,
+    pub cpu_usage_usec: Option<u64>,
+}
+
 /// Returned by [`ContainerRuntime::start`]: live state plus a watch channel
 /// that fires `Some(exit_code)` as soon as the container (and its shim cleanup)
 /// exits.
 #[derive(Debug, Clone)]
 pub struct StartedContainer {
+    pub mount_identities: std::collections::HashMap<PathBuf, (u64, u64)>,
     pub state: ContainerStateInfo,
     pub exit_rx: watch::Receiver<Option<i32>>,
 }
@@ -309,6 +321,43 @@ impl ContainerRuntime {
         self.root.join("state")
     }
 
+    /// Build the executable path and argument vector for spawning an interactive
+    /// exec session inside a running container via the single-threaded helper.
+    pub fn exec_helper_command(
+        &self,
+        container_id: &str,
+        shell: &str,
+    ) -> ContainerResult<(PathBuf, Vec<String>)> {
+        validate_container_id(container_id)?;
+        let shell = shell.trim();
+        if shell.is_empty() {
+            return Err(ContainerError::Runtime(
+                "exec shell command must not be empty".to_string(),
+            ));
+        }
+        let args = vec![
+            HELPER_ARG.to_string(),
+            "exec".to_string(),
+            "--root".to_string(),
+            self.state_dir().to_string_lossy().into_owned(),
+            "--id".to_string(),
+            container_id.to_string(),
+            "--shell".to_string(),
+            shell.to_string(),
+        ];
+        Ok((self.helper_exe.clone(), args))
+    }
+
+    /// Read live cgroup v2 resource statistics for a running container.
+    pub async fn inspect_cgroup_stats(&self, container_id: &str) -> Option<ContainerCgroupStats> {
+        let state = self.state(container_id).await.ok().flatten()?;
+        if state.status != ContainerStatus::Running {
+            return None;
+        }
+        let pid = state.pid?;
+        tokio::task::spawn_blocking(move || read_cgroup_v2_stats(pid)).await.ok().flatten()
+    }
+
     pub fn logs_dir(&self) -> PathBuf {
         self.root.join("logs")
     }
@@ -370,7 +419,7 @@ impl ContainerRuntime {
         let config_owned = config.clone();
         let options_owned = options.clone();
 
-        let bundle_dir = tokio::task::spawn_blocking(move || -> ContainerResult<PathBuf> {
+        let bundle = tokio::task::spawn_blocking(move || -> ContainerResult<bundle::Bundle> {
             this.ensure_dirs()?;
             cleanup_stale_state_dir(&this.state_dir().join(&id))?;
             let bundle = bundle::build_bundle(
@@ -380,11 +429,17 @@ impl ContainerRuntime {
                 &config_owned,
                 &options_owned,
             )?;
-            Ok(bundle.dir)
+            Ok(bundle)
         })
         .await
         .map_err(|_| ContainerError::Runtime("container bundle task panicked".to_string()))??;
 
+        let bundle_dir = bundle.dir;
+        let mut mount_identities = std::collections::HashMap::new();
+        for (target, fd) in &bundle.sources {
+            let stat = nix::sys::stat::fstat(fd).map_err(std::io::Error::from)?;
+            mount_identities.insert(target.clone(), (stat.st_dev, stat.st_ino));
+        }
         let log_file_max_bytes: u64 = match config.log_max_bytes {
             Some(0) => 0,
             Some(n) => n.min(MAX_LOG_FILE_BYTES),
@@ -564,7 +619,8 @@ impl ContainerRuntime {
             let _ = exit_tx.send(Some(exit_code));
         });
 
-        Ok(StartedContainer { state, exit_rx })
+        drop(bundle.sources);
+        Ok(StartedContainer { state, exit_rx, mount_identities })
     }
 
     /// Gracefully stop a running container by signalling its shim (`SIGTERM`),
@@ -627,13 +683,51 @@ impl ContainerRuntime {
         let bundle_dir = self.bundles_dir().join(container_id);
         tokio::task::spawn_blocking(move || -> ContainerResult<()> {
             cleanup_stale_state_dir(&state_path)?;
-            if bundle_dir.exists() {
+            if bundle_dir.try_exists()? {
                 teardown_runtime_dir(&bundle_dir)?;
             }
             Ok(())
         })
         .await
         .map_err(|_| ContainerError::Runtime("container stop cleanup panicked".to_string()))?
+    }
+
+    /// Return the on-disk bundle directory for `container_id` after validating
+    /// the identifier.
+    pub fn bundle_dir(&self, container_id: &str) -> ContainerResult<PathBuf> {
+        validate_container_id(container_id)?;
+        Ok(self.bundles_dir().join(container_id))
+    }
+
+    /// Delete the container's persistent writable overlay (`upper/` and `work/`),
+    /// preserving its logs and configuration. Refuses if the container is running.
+    pub async fn reset_rootfs(&self, container_id: &str) -> ContainerResult<()> {
+        validate_container_id(container_id)?;
+        let lock = self.container_lock(container_id);
+        let guard = lock.lock_owned().await;
+
+        let is_running =
+            self.running.lock().unwrap_or_else(|e| e.into_inner()).contains_key(container_id);
+        if is_running {
+            return Err(ContainerError::Runtime(format!(
+                "container '{container_id}' is still running; stop it before resetting rootfs"
+            )));
+        }
+
+        let bundle_dir = self.bundles_dir().join(container_id);
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            reset_writable_layer(&bundle_dir)
+        })
+        .await
+        .map_err(|_| ContainerError::Runtime("reset_rootfs task panicked".to_string()))?
+    }
+
+    /// Compute total regular-file bytes in the container's writable `upper/`
+    /// directory. Returns `None` if `upper/` does not exist.
+    pub async fn upper_size_bytes(&self, container_id: &str) -> Option<u64> {
+        let upper = self.bundle_dir(container_id).ok()?.join("upper");
+        tokio::task::spawn_blocking(move || dir_disk_usage_bytes(&upper)).await.ok().flatten()
     }
 
     /// Permanently remove a container, its persistent `upper/` writable layer,
@@ -766,10 +860,10 @@ impl ContainerRuntime {
 /// Clean up a stale `libcontainer` state directory (used for crash recovery or
 /// fallback after a shim `SIGKILL`).
 fn cleanup_stale_state_dir(state_path: &Path) -> ContainerResult<()> {
-    if !state_path.exists() {
+    if !state_path.try_exists()? {
         return Ok(());
     }
-    if !state_path.join("state.json").exists() {
+    if !state_path.join("state.json").try_exists()? {
         std::fs::remove_dir_all(state_path)?;
         return Ok(());
     }
@@ -811,9 +905,14 @@ fn chrono_now_rfc3339() -> String {
 // ============================================================================
 
 static SHIM_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+static EXEC_WINCH_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn handle_shim_stop_signal(_sig: libc::c_int) {
     SHIM_STOP_REQUESTED.store(true, Ordering::Release);
+}
+
+extern "C" fn handle_exec_winch(_sig: libc::c_int) {
+    EXEC_WINCH_REQUESTED.store(true, Ordering::Release);
 }
 
 fn install_shim_signal_handlers() {
@@ -843,11 +942,311 @@ pub fn try_exec_helper_from_env() -> Option<i32> {
         return None;
     }
     let rest: Vec<OsString> = args.collect();
-    match exec_shim(&rest) {
+    let res = match rest.first().and_then(|s| s.to_str()) {
+        Some("shim") => exec_shim(&rest),
+        Some("exec") => exec_tenant(&rest),
+        Some(other) => Err(ContainerError::Unsupported(format!(
+            "unsupported runtime helper subcommand: {other}"
+        ))),
+        None => Err(ContainerError::Runtime("missing runtime helper subcommand".to_string())),
+    };
+    match res {
         Ok(exit_code) => Some(exit_code),
         Err(error) => {
             eprintln!("{error}");
             Some(1)
+        }
+    }
+}
+
+fn read_cgroup_v2_stats(pid: i32) -> Option<ContainerCgroupStats> {
+    let cgroup_file = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let rel_path = cgroup_file.lines().find_map(|line| line.strip_prefix("0::")).map(str::trim)?;
+    let cg_dir = PathBuf::from("/sys/fs/cgroup").join(rel_path.trim_start_matches('/'));
+    if !cg_dir.is_dir() {
+        return None;
+    }
+
+    let read_u64 = |name: &str| -> Option<u64> {
+        let raw = std::fs::read_to_string(cg_dir.join(name)).ok()?;
+        let trimmed = raw.trim();
+        if trimmed == "max" {
+            return None;
+        }
+        trimmed.parse::<u64>().ok()
+    };
+
+    let cpu_usage_usec = std::fs::read_to_string(cg_dir.join("cpu.stat")).ok().and_then(|raw| {
+        raw.lines().find_map(|line| {
+            let mut parts = line.split_whitespace();
+            if parts.next() == Some("usage_usec") {
+                parts.next()?.parse::<u64>().ok()
+            } else {
+                None
+            }
+        })
+    });
+
+    Some(ContainerCgroupStats {
+        memory_current_bytes: read_u64("memory.current"),
+        memory_limit_bytes: read_u64("memory.max"),
+        pids_current: read_u64("pids.current"),
+        pids_limit: read_u64("pids.max"),
+        cpu_usage_usec,
+    })
+}
+
+fn exec_tenant(args: &[OsString]) -> ContainerResult<i32> {
+    let mut root: Option<PathBuf> = None;
+    let mut id: Option<String> = None;
+    let mut shell: Option<String> = None;
+
+    let mut idx = 1;
+    while idx < args.len() {
+        match args[idx].to_str() {
+            Some("--root") => {
+                idx += 1;
+                root = args.get(idx).map(PathBuf::from);
+            }
+            Some("--id") => {
+                idx += 1;
+                id = args.get(idx).and_then(|s| s.to_str()).map(str::to_string);
+            }
+            Some("--shell") => {
+                idx += 1;
+                shell = args.get(idx).and_then(|s| s.to_str()).map(str::to_string);
+            }
+            other => {
+                return Err(ContainerError::Runtime(format!(
+                    "unknown runtime exec flag: {other:?}"
+                )));
+            }
+        }
+        idx += 1;
+    }
+
+    let root =
+        root.ok_or_else(|| ContainerError::Runtime("missing --root argument".to_string()))?;
+    let id = id.ok_or_else(|| ContainerError::Runtime("missing --id argument".to_string()))?;
+    let shell =
+        shell.ok_or_else(|| ContainerError::Runtime("missing --shell argument".to_string()))?;
+    validate_container_id(&id)?;
+
+    // Reparent the tenant process to this helper so we can waitpid directly
+    // and forward termination signals when the WebSocket/PTY closes.
+    // SAFETY: `PR_SET_CHILD_SUBREAPER` with arg2=1 is a standard Linux prctl.
+    let rc = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
+    if rc != 0 {
+        return Err(ContainerError::Io(std::io::Error::last_os_error()));
+    }
+
+    // Only stop on SIGTERM/SIGHUP (WebSocket/outer PTY close); never catch
+    // SIGINT here because Ctrl+C must be forwarded raw to the container's PTY.
+    let stop_action = SigAction::new(
+        SigHandler::Handler(handle_shim_stop_signal),
+        SaFlags::empty(),
+        SigSet::empty(),
+    );
+    let winch_action =
+        SigAction::new(SigHandler::Handler(handle_exec_winch), SaFlags::empty(), SigSet::empty());
+    // SAFETY: both handlers only perform an async-signal-safe AtomicBool store;
+    // ignoring SIGPIPE ensures a closed outer stdout yields EPIPE instead of
+    // terminating the helper before it can signal the container process.
+    unsafe {
+        let _ = sigaction(NixSignal::SIGTERM, &stop_action);
+        let _ = sigaction(NixSignal::SIGHUP, &stop_action);
+        let _ = sigaction(NixSignal::SIGWINCH, &winch_action);
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+
+    // Put the outer PTY slave (fd 0) into raw mode so control keys (Ctrl+C,
+    // Ctrl+Z, Ctrl+\, Tab, arrows) pass straight through to the container PTY.
+    set_fd_raw_mode(libc::STDIN_FILENO);
+
+    let mut env = HashMap::new();
+    env.insert(
+        "TERM".to_string(),
+        std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string()),
+    );
+
+    let (pid, foreground_pty) = ContainerBuilder::new(id, SyscallType::Linux)
+        .with_root_path(&root)
+        .map_err(|e| ContainerError::Runtime(format!("libcontainer root path error: {e}")))?
+        .as_tenant()
+        .with_container_args(vec![shell])
+        .with_env(env)
+        .with_tty(true)
+        .with_detach(false)
+        .build()
+        .map_err(|e| ContainerError::Runtime(format!("libcontainer exec failed: {e}")))?;
+
+    let inner_pty = foreground_pty.ok_or_else(|| {
+        let _ = kill(pid, NixSignal::SIGKILL);
+        let _ = waitpid(pid, None);
+        ContainerError::Runtime("libcontainer exec did not return a foreground PTY".to_string())
+    })?;
+    let inner_fd = inner_pty.as_raw_fd();
+
+    // libcontainer clears ONLCR on foreground PTYs assuming the host tty handles
+    // OPOST; since our outer tty is raw, re-enable ONLCR so `\n` renders as `\r\n`.
+    enable_pty_onlcr(inner_fd);
+    sync_pty_winsize(libc::STDIN_FILENO, inner_fd);
+
+    let mut fds = [
+        libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd { fd: inner_fd, events: libc::POLLIN, revents: 0 },
+    ];
+    let mut buf = [0u8; 4096];
+    let mut stop_sent_at: Option<Instant> = None;
+
+    loop {
+        if EXEC_WINCH_REQUESTED.swap(false, Ordering::Acquire) {
+            sync_pty_winsize(libc::STDIN_FILENO, inner_fd);
+        }
+
+        if SHIM_STOP_REQUESTED.load(Ordering::Acquire) {
+            if let Some(sent_at) = stop_sent_at {
+                if sent_at.elapsed() >= Duration::from_secs(2) {
+                    let _ = kill(pid, NixSignal::SIGKILL);
+                }
+            } else {
+                let _ = kill(pid, NixSignal::SIGTERM);
+                stop_sent_at = Some(Instant::now());
+            }
+        }
+
+        fds[0].revents = 0;
+        fds[1].revents = 0;
+        // SAFETY: fds points to a valid 2-element pollfd array.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 25) };
+        if ready > 0 {
+            if (fds[0].revents & libc::POLLIN) != 0 {
+                // SAFETY: buf is a valid writable byte slice.
+                let n =
+                    unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len()) };
+                if n > 0 {
+                    if !write_all_raw(inner_fd, &buf[..n as usize]) {
+                        fds[0].fd = -1;
+                    }
+                } else if n == 0
+                    || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+                {
+                    SHIM_STOP_REQUESTED.store(true, Ordering::Release);
+                    fds[0].fd = -1;
+                }
+            } else if (fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
+                SHIM_STOP_REQUESTED.store(true, Ordering::Release);
+                fds[0].fd = -1;
+            }
+
+            if (fds[1].revents & libc::POLLIN) != 0 {
+                // SAFETY: buf is a valid writable byte slice.
+                let n = unsafe { libc::read(inner_fd, buf.as_mut_ptr().cast(), buf.len()) };
+                if n > 0 {
+                    if !write_all_raw(libc::STDOUT_FILENO, &buf[..n as usize]) {
+                        SHIM_STOP_REQUESTED.store(true, Ordering::Release);
+                        fds[1].fd = -1;
+                    }
+                } else if n == 0
+                    || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+                {
+                    fds[1].fd = -1;
+                }
+            } else if (fds[1].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
+                fds[1].fd = -1;
+            }
+        }
+
+        match waitpid(pid, Some(WaitPidFlag::WNOHANG)) {
+            Ok(WaitStatus::StillAlive) => {}
+            Ok(WaitStatus::Exited(_, code)) => {
+                drain_pty_to_stdout(inner_fd);
+                return Ok(code);
+            }
+            Ok(WaitStatus::Signaled(_, sig, _)) => {
+                drain_pty_to_stdout(inner_fd);
+                return Ok(128 + sig as i32);
+            }
+            Ok(_) => {}
+            Err(Errno::EINTR) => {}
+            Err(Errno::ECHILD) => {
+                drain_pty_to_stdout(inner_fd);
+                return Ok(0);
+            }
+            Err(e) => return Err(ContainerError::Io(std::io::Error::from(e))),
+        }
+    }
+}
+
+fn set_fd_raw_mode(fd: libc::c_int) {
+    // SAFETY: termios is POD and initialized by tcgetattr before modification.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut t) == 0 {
+            libc::cfmakeraw(&mut t);
+            let _ = libc::tcsetattr(fd, libc::TCSANOW, &t);
+        }
+    }
+}
+
+fn enable_pty_onlcr(fd: libc::c_int) {
+    // SAFETY: termios is POD and initialized by tcgetattr before modification.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut t) == 0 {
+            t.c_oflag |= libc::OPOST | libc::ONLCR;
+            let _ = libc::tcsetattr(fd, libc::TCSANOW, &t);
+        }
+    }
+}
+
+fn sync_pty_winsize(src_fd: libc::c_int, dst_fd: libc::c_int) {
+    // SAFETY: winsize is POD; TIOCGWINSZ reads from src_fd and TIOCSWINSZ applies to dst_fd.
+    unsafe {
+        let mut ws: libc::winsize = std::mem::zeroed();
+        if libc::ioctl(src_fd, libc::TIOCGWINSZ, &mut ws) == 0 && (ws.ws_row > 0 || ws.ws_col > 0) {
+            let _ = libc::ioctl(dst_fd, libc::TIOCSWINSZ, &ws);
+        }
+    }
+}
+
+fn write_all_raw(fd: libc::c_int, mut data: &[u8]) -> bool {
+    while !data.is_empty() {
+        // SAFETY: data points to a valid readable byte slice.
+        let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
+        if n > 0 {
+            data = &data[n as usize..];
+        } else if n < 0 {
+            let err = std::io::Error::last_os_error().raw_os_error();
+            if err == Some(libc::EINTR) {
+                continue;
+            }
+            return false;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn drain_pty_to_stdout(inner_fd: libc::c_int) {
+    let mut pfd = libc::pollfd { fd: inner_fd, events: libc::POLLIN, revents: 0 };
+    let mut buf = [0u8; 4096];
+    for _ in 0..32 {
+        pfd.revents = 0;
+        // SAFETY: pfd is a valid single pollfd.
+        let ready = unsafe { libc::poll(&mut pfd, 1, 10) };
+        if ready <= 0 || (pfd.revents & libc::POLLIN) == 0 {
+            break;
+        }
+        // SAFETY: buf is a valid writable byte slice.
+        let n = unsafe { libc::read(inner_fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if n <= 0 || !write_all_raw(libc::STDOUT_FILENO, &buf[..n as usize]) {
+            break;
         }
     }
 }
@@ -1064,9 +1463,9 @@ fn exec_shim(args: &[OsString]) -> ContainerResult<i32> {
     }
 
     // Clean up OCI state/cgroup and unmount `rootfs/` (preserving `upper/`).
-    let _ = container.delete(true);
-    let _ = teardown_runtime_dir(&bundle);
-
+    let deleted = container.delete(true);
+    teardown_runtime_dir(&bundle)?;
+    deleted.map_err(|e| ContainerError::Runtime(format!("shim OCI teardown failed: {e}")))?;
     Ok(exit_code)
 }
 
@@ -1163,5 +1562,113 @@ mod tests {
         assert!(!bundle_dir.exists());
         assert!(!log_dir.exists());
         assert_eq!(runtime.logs("app1", None).await, "");
+    }
+
+    #[test]
+    fn exec_pty_helpers_configure_raw_mode_onlcr_and_winsize() {
+        use super::{enable_pty_onlcr, set_fd_raw_mode, sync_pty_winsize};
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+
+        let open_pair = || -> (OwnedFd, OwnedFd) {
+            unsafe {
+                let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+                assert!(m >= 0);
+                let master = OwnedFd::from_raw_fd(m);
+                assert_eq!(libc::grantpt(master.as_raw_fd()), 0);
+                assert_eq!(libc::unlockpt(master.as_raw_fd()), 0);
+                let mut name = [0 as libc::c_char; 128];
+                assert_eq!(libc::ptsname_r(master.as_raw_fd(), name.as_mut_ptr(), name.len()), 0);
+                let s = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+                assert!(s >= 0);
+                (master, OwnedFd::from_raw_fd(s))
+            }
+        };
+
+        let (outer_m, outer_s) = open_pair();
+        let (inner_m, _inner_s) = open_pair();
+
+        // 1. Raw mode clears ISIG / ICANON / ECHO so Ctrl+C (0x03) passes through untouched.
+        set_fd_raw_mode(outer_s.as_raw_fd());
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(outer_s.as_raw_fd(), &mut t), 0);
+            assert_eq!(t.c_lflag & (libc::ISIG | libc::ICANON | libc::ECHO), 0);
+        }
+
+        // 2. enable_pty_onlcr restores OPOST | ONLCR even after raw mode cleared it.
+        set_fd_raw_mode(inner_m.as_raw_fd());
+        enable_pty_onlcr(inner_m.as_raw_fd());
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(inner_m.as_raw_fd(), &mut t), 0);
+            assert_eq!(t.c_oflag & (libc::OPOST | libc::ONLCR), libc::OPOST | libc::ONLCR);
+        }
+
+        // 3. sync_pty_winsize propagates rows/cols from outer PTY to inner PTY.
+        unsafe {
+            let ws = libc::winsize {
+                ws_row: 42,
+                ws_col: 132,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            assert_eq!(libc::ioctl(outer_m.as_raw_fd(), libc::TIOCSWINSZ, &ws), 0);
+        }
+        sync_pty_winsize(outer_s.as_raw_fd(), inner_m.as_raw_fd());
+        unsafe {
+            let mut got: libc::winsize = std::mem::zeroed();
+            assert_eq!(libc::ioctl(inner_m.as_raw_fd(), libc::TIOCGWINSZ, &mut got), 0);
+            assert_eq!((got.ws_row, got.ws_col), (42, 132));
+        }
+    }
+
+    #[test]
+    fn cancelled_reset_keeps_lock_until_blocking_cleanup_finishes() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let runtime = ContainerRuntime::with_helper_exe(root.path(), "/bin/true".into());
+            let lock = runtime.container_lock("app");
+            let (release, wait) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || wait.recv());
+            // Poll the reset through lock acquisition and queue the blocking
+            // cleanup behind the blocker. Dropping the future simulates disconnect.
+            tokio::select! {
+                biased;
+                result = runtime.reset_rootfs("app") => panic!("unexpected early completion {result:?}"),
+                _ = std::future::ready(()) => {}
+            }
+            assert!(lock.try_lock().is_err());
+            release.send(()).unwrap();
+            blocker.await.unwrap().unwrap();
+            let _guard = lock.lock().await;
+        });
+    }
+
+    #[tokio::test]
+    async fn reset_rootfs_clears_upper_and_keeps_logs() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::ContainerRuntime::new(root.path()).unwrap();
+        let id = "reset-test";
+        let bundle = rt.bundle_dir(id).unwrap();
+        let upper = bundle.join("upper");
+        let work = bundle.join("work");
+        let log_dir = rt.container_log_dir(id);
+        std::fs::create_dir_all(&upper).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(upper.join("state.bin"), b"1234567890").unwrap();
+        std::fs::write(log_dir.join(super::ACTIVE_LOG_FILE), b"keep-me\n").unwrap();
+
+        assert_eq!(rt.upper_size_bytes(id).await, Some(10));
+        rt.reset_rootfs(id).await.unwrap();
+        assert_eq!(rt.upper_size_bytes(id).await, None);
+        assert!(!upper.exists());
+        assert!(!work.exists());
+        assert_eq!(rt.logs(id, None).await, "keep-me\n");
     }
 }

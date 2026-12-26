@@ -56,6 +56,15 @@ just init
 
 ### 后端
 
+在新的主机或容器环境中运行测试前，请先执行一次测试环境准备脚本（检查内核版本、BTF、Clang 19+、权限，并在未挂载时将 `bpffs` 挂载到 `/sys/fs/bpf`）：
+
+```bash
+just test-env             # 或：./scripts/setup_test_env.sh
+just test-env --check     # 仅做只读检查，不执行挂载
+```
+
+测试代码不会在运行期自动挂载 `/sys/fs/bpf`；`just test`（部分 `landscape-ebpf` 单元测试会 pin map）与 `just test-bpf` 都要求提前挂载好 `bpffs`。
+
 ```bash
 just build
 just test        # 单元测试
@@ -80,7 +89,7 @@ just pnpm --filter landscape-webui dev
 
 如果前端报 `@landscape-router/types/...` 缺失，先重新生成 `openapi.json` 和 `landscape-types`。
 
-`just web` 只负责构建前端应用本身。后端实际服务的 Scalar 静态资源整理属于 release-style 打包流程，由 `./build.sh -t <arch>` 负责。
+`just web` 同时构建管理界面和独立的 API 文档页面。文档页面 `/docs/` 默认读取后端的 `/api/openapi.json`，访问 `/docs/?format=yaml` 可改用 `/api/openapi.yaml`。两个下载接口均无需登录，内容由运行中的后端根据编译时启用的功能生成。
 
 ## 整仓构建
 
@@ -90,7 +99,7 @@ just pnpm --filter landscape-webui dev
 ./build.sh -t x86_64
 ```
 
-`build.sh` 会安装前端依赖，只在生成产物或 lock 文件缺失时重新生成 API 类型，构建 Web UI、把 Scalar 静态资源整理到 `output/static`，然后再构建后端二进制。默认使用 `fast` Cargo profile（关闭体积优化以换取最快编译速度）。需要正式 release 产物时使用：
+`build.sh` 会安装前端依赖，只在生成产物或 lock 文件缺失时重新生成 API 类型，构建 Web UI、把前端构建产物复制到 `output/static`，然后再构建后端二进制。默认使用 `fast` Cargo profile（关闭体积优化以换取最快编译速度）。需要正式 release 产物时使用：
 
 ```bash
 ./build.sh -t x86_64 --release

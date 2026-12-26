@@ -160,9 +160,15 @@ pub async fn init_devs(mut network_config: Vec<NetworkIfaceConfig>) {
                                 tracing::warn!("cannot restore VLAN '{}': {err}", ifconfig.name);
                                 continue;
                             }
-                            if !create_vlan(ifconfig.name.clone(), parent_iface.index, *vlan_id)
-                                .await
+                            if let Err(err) =
+                                create_vlan(ifconfig.name.clone(), parent_iface.index, *vlan_id)
+                                    .await
                             {
+                                tracing::error!(
+                                    iface = %ifconfig.name,
+                                    error = %err,
+                                    "create vlan error"
+                                );
                                 continue;
                             }
                         } else {

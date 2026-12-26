@@ -67,7 +67,7 @@ mod tests {
             Route4TargetInfo {
                 ifindex: 11,
                 has_mac: 1,
-                is_docker: 0,
+                target_kind: types::ROUTE_TARGET_KIND_WAN_LINK,
                 link_chain_id: 0x123
             }
         );
@@ -77,7 +77,7 @@ mod tests {
             Route4TargetInfo {
                 ifindex: 12,
                 has_mac: 1,
-                is_docker: 1,
+                target_kind: types::ROUTE_TARGET_KIND_THIRD_PARTY_CONTAINER,
                 link_chain_id: 0
             }
         );

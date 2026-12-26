@@ -84,7 +84,7 @@ impl RepoValidator<DHCPv4ServiceConfig> for DHCPv4ServerRepository {
         txn: &DatabaseTransaction,
         config: &DHCPv4ServiceConfig,
     ) -> Result<(), DbError> {
-        crate::lan_network::repository::require_network(txn, config.lan_network_id).await
+        crate::lan_network::repository::require_manual_network(txn, config.lan_network_id).await
     }
 
     // Snapshot imports check the complete set of LAN addresses from the WAN side.

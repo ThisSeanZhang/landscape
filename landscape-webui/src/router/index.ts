@@ -8,7 +8,7 @@ import Dashboard from "@/views/Dashboard.vue";
 import Login from "@/views/Login.vue";
 import NotFound from "@/views/error/NotFound.vue";
 import Unavailable from "@/views/error/Unavailable.vue";
-import { capabilityGuard } from "./guards";
+import { capabilityGuard, passwordChangeGuard } from "./guards";
 import { networkRoutes } from "./routes/network";
 import { firewallRoutes } from "./routes/firewall";
 import { dnsRoutes } from "./routes/dns";
@@ -59,6 +59,7 @@ const routes: RouteRecordRaw[] = [
 ];
 
 const router = createRouter({ history: createWebHistory(), routes });
+router.beforeEach(passwordChangeGuard);
 router.beforeEach(capabilityGuard);
 
 export default router;

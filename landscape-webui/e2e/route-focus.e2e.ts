@@ -444,7 +444,13 @@ test("DHCP warnings link each invalid binding to the corresponding device", asyn
     "services/dhcp_v4/office": {
       enable: true,
       lan_network_id: "office",
-      config: {},
+      config: {
+        server_ip_addr: "192.168.5.1",
+        network_mask: 24,
+        ip_range_start: "192.168.5.2",
+        ip_range_end: "192.168.5.255",
+        address_lease_time: null,
+      },
     },
     "devices/check_invalid/office": devices,
     "devices/all": devices,

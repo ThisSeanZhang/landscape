@@ -530,6 +530,13 @@ fn match_local_zone_rejects_unrelated_names() {
 }
 
 #[test]
+fn match_local_zone_handles_utf8_at_suffix_boundary() {
+    let resolver = make_resolver(directory(vec![]), hostname_config(true, "lan"));
+    assert!(resolver.match_local_zone("测a").is_none());
+    assert_eq!(resolver.match_local_zone("测试.lan").unwrap().hostname, Some("测试"));
+}
+
+#[test]
 fn match_local_zone_ignores_empty_suffix() {
     let resolver = make_resolver(directory(vec![]), hostname_config(true, ""));
     assert!(resolver.match_local_zone("").is_none());

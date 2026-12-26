@@ -17,6 +17,7 @@ pub fn get_docker_networks_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/networks",
     tag = "Docker Networks",
+    summary = "List Docker networks",
     operation_id = "get_all_docker_networks",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<LandscapeDockerNetwork>>))
 )]

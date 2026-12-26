@@ -63,8 +63,8 @@ export default {
     runtime_status: "Runtime status",
     runtime_connected: "Connected",
     runtime_v4: "IPv4",
-    runtime_ipcp_primary_dns: "Offered primary DNS · {ip}",
-    runtime_ipcp_secondary_dns: "Offered secondary DNS · {ip}",
+    runtime_upstream_dns: "Upstream DNS",
+    runtime_upstream_dns_index: "Upstream DNS {index}",
     click_configure: "Click to configure",
     runtime_pd: "IPv6-PD",
     runtime_ipv6: "IPv6",
@@ -259,6 +259,7 @@ export default {
   },
   physical: {
     docker_managed: "Managed by Docker",
+    container_managed: "Managed by native containers",
     external_bridge: "External bridge",
     search_placeholder: "Search interface, MAC, LAN or VID...",
     hide_down: "Hide down",

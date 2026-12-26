@@ -22,6 +22,40 @@ fn assert_dns_batches_eq(actual: &[DynamicDnsRedirectBatch], expected: &[Dynamic
 }
 
 #[tokio::test]
+async fn startup_keeps_valid_domains_and_ignores_persisted_empty_wildcards() {
+    use landscape_common::domain::dns::redirect::DynamicDnsMatch;
+
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let (events, _receiver) = tokio::sync::mpsc::channel(32);
+    let dns = DNSRedirectService::new(db.clone(), events).await;
+    let store = db.gateway_http_upstream_store();
+    let mut mixed = rule();
+    mixed.domains = vec!["example.com".into(), "*.".into()];
+    store.upsert_unchecked(mixed).await.unwrap();
+    let mut old = legacy_sni_rule(None);
+    old.domains = vec!["*.".into()];
+    store.upsert_unchecked(old).await.unwrap();
+    let mut legacy = rule();
+    legacy.match_rule = HttpUpstreamMatchRule::LegacyPathPrefix { prefix: "/".into() };
+    legacy.domains = vec!["*.".into()];
+    store.upsert_unchecked(legacy).await.unwrap();
+
+    let service = GatewayRuleConfigService::new(store, dns.clone()).await;
+    assert!(service.initial_error().is_none());
+    let routes = service.routes.load_full();
+    assert_eq!(routes.len(), 3);
+    assert!(routes.match_http_route(Some("example.com"), "/").is_some());
+    assert!(routes.match_http_route(Some("*"), "/").is_none());
+    assert!(routes.match_http_route(None, "/").is_none());
+    assert!(!routes.has_sni_routes());
+    service.sync_dynamic_dns_redirects().await;
+    let batches = dns.list_dynamic_batches().await;
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].records.len(), 1);
+    assert_eq!(batches[0].records[0].match_rule, DynamicDnsMatch::Full("example.com".into()));
+}
+
+#[tokio::test]
 async fn restart_replaces_a_gateway_that_is_waiting_to_retry() {
     use tokio::net::{TcpListener, TcpStream};
 

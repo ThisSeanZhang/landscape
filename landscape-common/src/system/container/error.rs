@@ -21,6 +21,10 @@ pub enum ContainerApiError {
     #[api_error(id = "container.invalid_config", status = 400)]
     InvalidConfig,
 
+    #[error("mount source '{path}' contains a symbolic link. Use a canonical host path{hint}")]
+    #[api_error(id = "container.mount_source_symlink", status = 422)]
+    MountSourceSymlink { path: String, hint: String },
+
     #[error("container not found")]
     #[api_error(id = "container.not_found", status = 404)]
     NotFound,
@@ -52,6 +56,14 @@ pub enum ContainerApiError {
     #[error("too many concurrent image pull tasks, try again later")]
     #[api_error(id = "container.too_many_tasks", status = 429)]
     TooManyTasks,
+
+    #[error("image pull task not found")]
+    #[api_error(id = "container.image_task_not_found", status = 404)]
+    ImageTaskNotFound,
+
+    #[error("import image failed")]
+    #[api_error(id = "container.image_import_failed", status = 400)]
+    ImportImageFailed,
 
     #[error("image not found")]
     #[api_error(id = "container.image_not_found", status = 404)]
@@ -104,4 +116,24 @@ pub enum ContainerApiError {
     #[error("container bridge '{0}' is already in use")]
     #[api_error(id = "container.bridge_name_already_exists", status = 409)]
     BridgeNameAlreadyExists(String),
+
+    #[error("container file or directory not found")]
+    #[api_error(id = "container.file_not_found", status = 404)]
+    FileNotFound,
+
+    #[error("cannot access container file")]
+    #[api_error(id = "container.file_access_failed", status = 400)]
+    FileAccessFailed,
+
+    #[error("container registry '{0}' not found")]
+    #[api_error(id = "container.registry_not_found", status = 404)]
+    RegistryNotFound(ConfigId),
+
+    #[error("container registry name '{0}' already exists")]
+    #[api_error(id = "container.registry_name_already_exists", status = 409)]
+    RegistryNameAlreadyExists(String),
+
+    #[error("container registry operation failed")]
+    #[api_error(id = "container.registry_failed", status = 500)]
+    RegistryFailed,
 }

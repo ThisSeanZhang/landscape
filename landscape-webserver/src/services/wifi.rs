@@ -28,6 +28,7 @@ pub fn get_wifi_service_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/wifi/status",
     tag = "WiFi",
+    summary = "List Wi-Fi service statuses",
     operation_id = "get_all_wifi_service_status",
     responses((status = 200, description = "Success", body = CommonApiResp<HashMap<String, ServiceStatus>>))
 )]
@@ -41,6 +42,7 @@ async fn get_all_iface_service_status(
     get,
     path = "/wifi/{iface_name}",
     tag = "WiFi",
+    summary = "Get Wi-Fi settings for an interface",
     operation_id = "get_wifi_service_config",
     params(("iface_name" = String, Path, description = "Interface name")),
     responses(
@@ -59,6 +61,7 @@ async fn get_iface_service_config(
     post,
     path = "/wifi",
     tag = "WiFi",
+    summary = "Configure Wi-Fi on an interface",
     request_body = WifiServiceConfig,
     responses((status = 200, description = "Success"))
 )]
@@ -75,6 +78,7 @@ async fn create_wifi_config(
     path = "/wifi/{iface_name}",
     params(("iface_name" = String, Path)),
     tag = "WiFi",
+    summary = "Update Wi-Fi settings for an interface",
     request_body = WifiServiceConfig,
     responses((status = 200, description = "Success"))
 )]
@@ -92,6 +96,7 @@ async fn update_wifi_config(
     delete,
     path = "/wifi/{iface_name}",
     tag = "WiFi",
+    summary = "Stop Wi-Fi and remove its configuration",
     operation_id = "delete_and_stop_wifi_service",
     params(("iface_name" = String, Path, description = "Interface name")),
     responses((status = 200, description = "Success", body = CommonApiResp<Option<ServiceStatus>>))

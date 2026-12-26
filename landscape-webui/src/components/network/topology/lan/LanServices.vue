@@ -14,6 +14,7 @@ const props = defineProps<{
   networkId: string;
   iface: string;
   mac?: string;
+  hideDhcpv4?: boolean;
 }>();
 const emit = defineEmits<{ refresh: [] }>();
 const { t } = useI18n();
@@ -21,11 +22,15 @@ const dhcp = useDHCPv4ConfigStore(),
   ipv6 = useLanIPv6Store();
 const editing = ref<string>();
 const items = computed(() => [
-  {
-    label: "DHCPv4",
-    component: Dhcp,
-    status: dhcp.GET_STATUS_BY_IFACE_NAME(props.iface).value,
-  },
+  ...(props.hideDhcpv4
+    ? []
+    : [
+        {
+          label: "DHCPv4",
+          component: Dhcp,
+          status: dhcp.GET_STATUS_BY_IFACE_NAME(props.iface).value,
+        },
+      ]),
   {
     label: "LAN IPv6",
     component: Ipv6,

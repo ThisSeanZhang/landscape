@@ -42,7 +42,7 @@ const { t } = useI18n();
           <n-button
             text
             tag="a"
-            href="/api/docs"
+            href="/docs/"
             target="_blank"
             rel="noopener noreferrer"
           >

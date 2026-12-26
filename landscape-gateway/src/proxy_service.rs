@@ -1,23 +1,24 @@
-use crate::health::GatewayHealth;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use std::collections::VecDeque;
-use std::net::IpAddr;
+use std::fmt::Write;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use landscape_common::domain::gateway::{
-    ClientIpHeaderPolicy, HttpUpstreamTarget, LoadBalanceMethod, PathRewriteMode,
-    ProxyHeaderConflictMode,
+    ClientIpHeaderPolicy, HttpUpstreamTarget, PathRewriteMode, ProxyHeaderConflictMode,
 };
+use pingora::http::authority::{RawTargetAuthority, raw_target_authority};
 use pingora::http::{RequestHeader, ResponseHeader, StatusCode};
 use pingora::proxy::{FailToProxy, ProxyHttp, Session};
 use pingora::upstreams::peer::HttpPeer;
 
 use crate::SharedGatewayRoutes;
+use crate::health::GatewayHealth;
 use crate::routes::{
     CompiledHttpRoute, CompiledRequestHeader, CompiledUpstream, path_matches_prefix,
 };
+use crate::upstream::{LoadBalancer, literal_address};
 
 const GATEWAY_ROUTE_NOT_MATCHED: pingora::ErrorType =
     pingora::ErrorType::new_code("GatewayRouteNotMatched", 404);
@@ -33,7 +34,7 @@ const GATEWAY_TRAILING_SLASH_REDIRECT: pingora::ErrorType =
 pub struct LandscapeReverseProxy {
     routes: SharedGatewayRoutes,
     health: GatewayHealth,
-    round_robin_counter: AtomicUsize,
+    balancer: LoadBalancer,
 }
 
 impl LandscapeReverseProxy {
@@ -42,11 +43,7 @@ impl LandscapeReverseProxy {
     }
 
     pub(crate) fn with_health(routes: SharedGatewayRoutes, health: GatewayHealth) -> Self {
-        Self {
-            routes,
-            health,
-            round_robin_counter: AtomicUsize::new(0),
-        }
+        Self { routes, health, balancer: LoadBalancer::default() }
     }
 
     fn route_for_request(
@@ -138,38 +135,36 @@ impl ProxyHttp for LandscapeReverseProxy {
             return Ok(Box::new(peer));
         }
         let req = session.req_header();
-        let host = extract_host(req);
+        let host = extract_host(req)?;
         let path = req.uri.path();
-        let path_and_query =
-            req.uri.path_and_query().map(|value| value.as_str()).unwrap_or(path).to_string();
+        let path_and_query = req.uri.path_and_query().map(|value| value.as_str()).unwrap_or(path);
 
-        ctx.request_host = host.clone();
-        ctx.request_path = Some(path_and_query);
+        ctx.request_path = Some(path_and_query.to_owned());
         ctx.rewritten_path = None;
         ctx.redirect_location = None;
         ctx.selected_target = None;
 
-        let matched_route = self.route_for_request(ctx, host.as_deref(), path)?;
+        let matched_route = self.route_for_request(ctx, host.as_deref(), path);
+        ctx.request_host = host;
+        let matched_route = matched_route?;
 
         if let Some(location) = trailing_slash_redirect_location(
-            req.uri.path_and_query().map(|value| value.as_str()).unwrap_or(path),
+            path_and_query,
             matched_route.matched_prefix.as_deref(),
         ) {
             ctx.redirect_location = Some(location);
             return Err(trailing_slash_redirect_error());
         }
 
-        let (mut peers, selected_target) = resolve_peers(
+        let (peer, selected_target) = resolve_peers(
             &matched_route.upstream,
             &self.health,
-            &self.round_robin_counter,
-            host.as_deref().unwrap_or(""),
-            path,
+            &self.balancer,
+            ctx.request_host.as_deref().unwrap_or(""),
+            &mut ctx.remaining_peers,
         )
         .await?;
         ctx.selected_target = Some(selected_target);
-        let peer = peers.pop_front().ok_or_else(no_upstream_targets_error)?;
-        ctx.remaining_peers = peers;
         Ok(Box::new(peer))
     }
 
@@ -286,19 +281,73 @@ fn is_trailing_slash_redirect_error(error: &pingora::Error) -> bool {
     error.etype() == &GATEWAY_TRAILING_SLASH_REDIRECT
 }
 
-fn extract_host(req: &RequestHeader) -> Option<String> {
-    if let Some(host) = req.headers.get("host")
-        && let Ok(h) = host.to_str()
+fn invalid_host_error() -> pingora::BError {
+    pingora::Error::explain(pingora::ErrorType::InvalidHTTPHeader, "Invalid request authority")
+        .into_down()
+}
+
+fn is_reg_name(host: &str) -> bool {
+    // RFC 3986 §3.2.2 permits unreserved characters, sub-delimiters and
+    // percent-encoded octets. HTTP requires a nonempty host.
+    let mut bytes = host.as_bytes();
+    while !bytes.is_empty() {
+        bytes = match bytes {
+            [b'%', hi, lo, rest @ ..] if hi.is_ascii_hexdigit() && lo.is_ascii_hexdigit() => rest,
+            [b, rest @ ..] if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=".contains(b) => rest,
+            _ => return false,
+        };
+    }
+    !host.is_empty()
+}
+
+fn validated_host(authority: &str) -> pingora::Result<&str> {
+    // A trailing ']' closes an IPv6 literal without a port. In all other
+    // cases the last colon, if present, must introduce a decimal port.
+    let host = if !authority.ends_with(']')
+        && let Some((host, port)) = authority.rsplit_once(':')
     {
-        let h = h.split(':').next().unwrap_or(h);
-        return Some(h.to_ascii_lowercase());
+        if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+            return Err(invalid_host_error());
+        }
+        host
+    } else {
+        authority
+    };
+    if let Some(ip) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        ip.parse::<std::net::Ipv6Addr>().map_err(|_| invalid_host_error())?;
+    } else if !is_reg_name(host) {
+        return Err(invalid_host_error());
     }
+    Ok(host)
+}
 
-    if let Some(authority) = req.uri.authority() {
-        return Some(authority.host().to_ascii_lowercase());
+fn extract_host(req: &RequestHeader) -> pingora::Result<Option<String>> {
+    // Pingora keeps H1 absolute-form authority in raw_path(), while uri.path()
+    // already contains just the path used for routing.
+    let uri_host = req.uri.authority().map(|a| validated_host(a.as_str())).transpose()?;
+    let raw_host = match raw_target_authority(req.raw_path()) {
+        RawTargetAuthority::None => None,
+        RawTargetAuthority::Absolute { authority, .. } => {
+            let value = std::str::from_utf8(authority).map_err(|_| invalid_host_error())?;
+            Some(validated_host(value)?)
+        }
+        RawTargetAuthority::AmbiguousAuthority => return Err(invalid_host_error()),
+    };
+
+    // RFC 9112 §3.2 requires exactly one Host in HTTP/1.1, even for absolute-form.
+    let mut headers = req.headers.get_all(http::header::HOST).iter();
+    let host = match (headers.next(), headers.next()) {
+        (Some(header), None) => {
+            let value = header.to_str().map_err(|_| invalid_host_error())?.trim();
+            Some(validated_host(value)?)
+        }
+        (None, None) if req.version != http::Version::HTTP_11 => uri_host.or(raw_host),
+        _ => return Err(invalid_host_error()),
+    };
+    if host.is_none() && req.version != http::Version::HTTP_10 {
+        return Err(invalid_host_error());
     }
-
-    None
+    Ok(host.map(str::to_ascii_lowercase))
 }
 
 fn apply_path_rewrite(
@@ -312,6 +361,9 @@ fn apply_path_rewrite(
     let Some(prefix) = matched_route.matched_prefix.as_deref() else {
         return Ok(None);
     };
+    if prefix == "/" {
+        return Ok(None);
+    }
 
     let path_and_query = upstream_request
         .uri
@@ -331,27 +383,14 @@ fn apply_path_rewrite(
 
 fn rewrite_path_and_query(path_and_query: &str, prefix: &str) -> String {
     let (path, query) = split_path_and_query(path_and_query);
-    if !path_matches_prefix(path, prefix) {
-        return path_and_query.to_string();
+    if prefix == "/" || !path_matches_prefix(path, prefix) {
+        return path_and_query.to_owned();
     }
-
-    let normalized_prefix = prefix;
-    let stripped_path = if normalized_prefix == "/" {
-        path.to_string()
-    } else if path == normalized_prefix {
-        "/".to_string()
-    } else {
-        let remainder = path.strip_prefix(normalized_prefix).unwrap_or(path);
-        if remainder.is_empty() {
-            "/".to_string()
-        } else if remainder.starts_with('/') {
-            remainder.to_string()
-        } else {
-            format!("/{remainder}")
-        }
-    };
-
-    if let Some(query) = query { format!("{stripped_path}?{query}") } else { stripped_path }
+    if path == prefix {
+        return query.map_or_else(|| "/".to_owned(), |query| format!("/?{query}"));
+    }
+    // The segment-boundary check above guarantees a leading slash.
+    path_and_query[prefix.len()..].to_owned()
 }
 
 fn trailing_slash_redirect_location(
@@ -359,21 +398,16 @@ fn trailing_slash_redirect_location(
     matched_prefix: Option<&str>,
 ) -> Option<String> {
     let prefix = matched_prefix?;
-    let normalized_prefix = prefix;
-    if normalized_prefix == "/" {
+    let (path, _) = split_path_and_query(path_and_query);
+    if prefix == "/" || path != prefix {
         return None;
     }
 
-    let (path, query) = split_path_and_query(path_and_query);
-    if path != normalized_prefix {
-        return None;
-    }
-
-    let redirected_path = format!("{normalized_prefix}/");
-    Some(match query {
-        Some(query) => format!("{redirected_path}?{query}"),
-        None => redirected_path,
-    })
+    let mut location = String::with_capacity(path_and_query.len() + 1);
+    location.push_str(path);
+    location.push('/');
+    location.push_str(&path_and_query[path.len()..]);
+    Some(location)
 }
 
 fn split_path_and_query(path_and_query: &str) -> (&str, Option<&str>) {
@@ -387,24 +421,32 @@ fn apply_client_ip_headers(
     upstream_request: &mut RequestHeader,
     client_ip: IpAddr,
 ) -> pingora::Result<()> {
-    let client_ip = client_ip.to_string();
-    let forwarded = format!("for={}", forwarded_for_value(client_ip.as_str()));
+    // Format once into the final header storage. Both IP headers can share
+    // the address portion of Forwarded, excluding its IPv6 quotes/brackets.
+    let (prefix, suffix) = if client_ip.is_ipv6() { ("for=\"[", "]\"") } else { ("for=", "") };
+    // Maximum textual IPv6 width, including a dotted-decimal IPv4 tail.
+    const MAX_IP_LEN: usize = 45;
+    let mut buf = BytesMut::with_capacity(prefix.len() + MAX_IP_LEN + suffix.len());
+    write!(buf, "{prefix}{client_ip}{suffix}").expect("writing to BytesMut is infallible");
+    let forwarded = buf.freeze();
+    let ip = http::HeaderValue::from_maybe_shared(
+        forwarded.slice(prefix.len()..forwarded.len() - suffix.len()),
+    )
+    .map_err(|_| pingora::Error::new_str("Invalid client IP header"))?;
+    let forwarded = http::HeaderValue::from_maybe_shared(forwarded)
+        .map_err(|_| pingora::Error::new_str("Invalid Forwarded header"))?;
 
     upstream_request
-        .append_header("X-Forwarded-For", client_ip.as_str())
+        .append_header("X-Forwarded-For", ip.clone())
         .map_err(|_| pingora::Error::new_str("Failed to append X-Forwarded-For"))?;
     upstream_request
-        .insert_header("X-Real-IP", client_ip.as_str())
+        .insert_header("X-Real-IP", ip)
         .map_err(|_| pingora::Error::new_str("Failed to insert X-Real-IP"))?;
     upstream_request
-        .append_header("Forwarded", forwarded.as_str())
+        .append_header("Forwarded", forwarded)
         .map_err(|_| pingora::Error::new_str("Failed to append Forwarded"))?;
 
     Ok(())
-}
-
-fn forwarded_for_value(client_ip: &str) -> String {
-    if client_ip.contains(':') { format!("\"[{client_ip}]\"") } else { client_ip.to_string() }
 }
 
 fn apply_configured_headers(
@@ -433,17 +475,11 @@ fn apply_configured_headers(
 async fn resolve_peers(
     upstream: &CompiledUpstream,
     health: &GatewayHealth,
-    counter: &AtomicUsize,
+    balancer: &LoadBalancer,
     host: &str,
-    path: &str,
-) -> pingora::Result<(VecDeque<HttpPeer>, SelectedTarget)> {
-    let seed = match upstream.load_balance {
-        LoadBalanceMethod::RoundRobin if upstream.targets.len() > 1 => {
-            counter.fetch_add(1, Ordering::Relaxed) as u64
-        }
-        LoadBalanceMethod::Random => fnv1a_hash(host, path),
-        _ => fnv1a_hash(host, ""),
-    };
+    remaining: &mut VecDeque<HttpPeer>,
+) -> pingora::Result<(HttpPeer, SelectedTarget)> {
+    let seed = balancer.seed(upstream, host);
     let target = health.select(upstream, seed).ok_or_else(|| {
         if upstream.targets.is_empty() {
             no_upstream_targets_error()
@@ -458,7 +494,19 @@ async fn resolve_peers(
         Some((ip, _)) if ip.contains(':') => ip,
         _ => connection_host,
     };
-    let addresses =
+    let make_peer = |address: SocketAddr| {
+        let mut peer = HttpPeer::new(address, target.tls, tls_name.to_owned());
+        if target.tls && target.skip_cert_verify {
+            peer.options.verify_cert = false;
+            peer.options.verify_hostname = false;
+        }
+        peer.options.connection_timeout = Some(timeout);
+        peer
+    };
+    if let Some(address) = literal_address(connection_host, target.port) {
+        return Ok((make_peer(address), SelectedTarget::from_target(target)));
+    }
+    let mut addresses =
         tokio::time::timeout(timeout, tokio::net::lookup_host((connection_host, target.port)))
             .await
             .map_err(|_| pingora::Error::new_up(pingora::ErrorType::ConnectTimedout))?
@@ -470,37 +518,12 @@ async fn resolve_peers(
                 )
                 .into_up()
             })?;
-    let peers: VecDeque<_> = addresses
-        .map(|address| {
-            // Construct the peer from a resolved socket address; DNS errors stay recoverable.
-            let mut peer = HttpPeer::new(address, target.tls, tls_name.to_owned());
-            if target.tls && target.skip_cert_verify {
-                peer.options.verify_cert = false;
-                peer.options.verify_hostname = false;
-            }
-            peer.options.connection_timeout = Some(timeout);
-            peer
-        })
-        .collect();
-    if peers.is_empty() {
-        return Err(pingora::Error::explain(
-            pingora::ErrorType::ConnectError,
-            "upstream has no addresses",
-        )
-        .into_up());
-    }
-    Ok((peers, SelectedTarget::from_target(target)))
-}
-
-fn fnv1a_hash(host: &str, path: &str) -> u64 {
-    const FNV_OFFSET: u64 = 0xcbf29ce484222325;
-    const FNV_PRIME: u64 = 0x100000001b3;
-    let mut hash = FNV_OFFSET;
-    for b in host.bytes().chain(path.bytes()) {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    hash
+    let first = addresses.next().ok_or_else(|| {
+        pingora::Error::explain(pingora::ErrorType::ConnectError, "upstream has no addresses")
+            .into_up()
+    })?;
+    remaining.extend(addresses.map(make_peer));
+    Ok((make_peer(first), SelectedTarget::from_target(target)))
 }
 
 fn classify_proxy_error(error: &pingora::Error) -> GatewayErrorResponse {
@@ -756,7 +779,7 @@ mod tests {
 
     use landscape_common::domain::gateway::{
         ClientIpHeaderPolicy, HttpPathGroup, HttpUpstreamConfig, HttpUpstreamMatchRule,
-        HttpUpstreamRuleConfig, ProxyHeaderConflictMode, ProxyRequestHeader,
+        HttpUpstreamRuleConfig, LoadBalanceMethod, ProxyHeaderConflictMode, ProxyRequestHeader,
     };
 
     use crate::routes::CompiledGatewayRoutes;
@@ -806,6 +829,188 @@ mod tests {
         }
     }
 
+    #[test]
+    fn http2_uses_uri_authority_without_host_header() {
+        let mut req = RequestHeader::build("GET", b"/", None).unwrap();
+        req.set_version(http::Version::HTTP_2);
+        assert!(extract_host(&req).is_err());
+        req.set_uri("https://[2001:DB8::1]:443/".parse().unwrap());
+        assert_eq!(extract_host(&req).unwrap().as_deref(), Some("[2001:db8::1]"));
+    }
+
+    #[test]
+    fn host_header_accepts_http_reg_names_and_ip_literals() {
+        let mut req = RequestHeader::build("GET", b"/", None).unwrap();
+        for (value, expected) in [
+            ("[::1]:8080", "[::1]"),
+            ("  [2001:DB8::1] ", "[2001:db8::1]"),
+            ("[2001:DB8::1]:443", "[2001:db8::1]"),
+            ("127.0.0.1", "127.0.0.1"),
+            ("127.0.0.1:8080", "127.0.0.1"),
+            ("Example.COM", "example.com"),
+            ("Example.COM.:443", "example.com."),
+            ("  API.Example.COM:80  ", "api.example.com"),
+            ("nas.123:65535", "nas.123"),
+            ("a..example", "a..example"),
+            ("x,y", "x,y"),
+            ("dev_1~!$&'()*+;=", "dev_1~!$&'()*+;="),
+            ("caf%c3%a9", "caf%c3%a9"),
+        ] {
+            req.insert_header("Host", value).unwrap();
+            assert_eq!(extract_host(&req).unwrap().as_deref(), Some(expected), "{value}");
+        }
+    }
+
+    #[test]
+    fn host_header_rejects_invalid_authorities_and_duplicates() {
+        let mut req = RequestHeader::build("GET", b"/", None).unwrap();
+        for invalid in [
+            "",
+            " ",
+            ":80",
+            "[::1",
+            "[::1]junk:80",
+            "[bad]",
+            "bad:port",
+            "host:65536",
+            "host:+80",
+            "host:",
+            "user@example.com",
+            "host:80:90",
+            "::1",
+            "x, y",
+            "host\tname",
+            "host/path",
+            "host?query",
+            "host#fragment",
+            "host\\name",
+            "host[1]",
+            "host%",
+            "host%0",
+            "host%zz",
+        ] {
+            req.insert_header("Host", invalid).unwrap();
+            assert!(extract_host(&req).is_err(), "{invalid}");
+        }
+        req.insert_header("Host", &b"\xff"[..]).unwrap();
+        assert!(extract_host(&req).is_err());
+        req.insert_header("Host", "api.example.com").unwrap();
+        req.append_header("Host", "other.example.com").unwrap();
+        assert!(extract_host(&req).is_err());
+    }
+
+    #[test]
+    fn invalid_uri_authority_is_rejected_even_with_a_valid_host_header() {
+        for uri in ["https://api.example.com:bad/", "https://[bad]/", "https://user@host/"] {
+            let mut req = RequestHeader::build("GET", b"/", None).unwrap();
+            req.set_version(http::Version::HTTP_2);
+            req.set_uri(uri.parse().unwrap());
+            assert!(extract_host(&req).is_err(), "{uri}");
+            req.insert_header("Host", "api.example.com").unwrap();
+            assert!(extract_host(&req).is_err(), "{uri}");
+
+            req.set_version(http::Version::HTTP_11);
+            req.set_raw_path(uri.as_bytes()).unwrap();
+            assert!(extract_host(&req).is_err(), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn http1_routes_by_authority_or_returns_400_before_legacy_fallback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let routes = CompiledGatewayRoutes::compile(&[
+            rule(
+                "exact",
+                &["api.example.com"],
+                HttpUpstreamMatchRule::Host { path_groups: vec![] },
+            ),
+            rule("nas", &["nas.123"], HttpUpstreamMatchRule::Host { path_groups: vec![] }),
+            rule(
+                "files",
+                &["files.example.com"],
+                HttpUpstreamMatchRule::LegacyPathPrefix { prefix: "/foo".into() },
+            ),
+            rule("legacy", &[], HttpUpstreamMatchRule::LegacyPathPrefix { prefix: "/".into() }),
+        ])
+        .unwrap();
+        let proxy = LandscapeReverseProxy::new(Arc::new(crate::routes::GatewayRoutes::new(routes)));
+        for (request, expected_rule) in [
+            ("GET / HTTP/1.1\r\nHost: Api.Example.COM.:80\r\n\r\n", Some("exact")),
+            ("GET / HTTP/1.1\r\nHost: nas.123\r\n\r\n", Some("nas")),
+            ("GET / HTTP/1.1\r\nHost: nas.123:8080\r\n\r\n", Some("nas")),
+            ("GET / HTTP/1.0\r\n\r\n", Some("legacy")),
+            ("GET /?next=http://api.example.com:bad/ HTTP/1.0\r\n\r\n", Some("legacy")),
+            ("GET / HTTP/1.1\r\n\r\n", None),
+            ("GET / HTTP/1.1\r\nHost: api.example.com:bad\r\n\r\n", None),
+            ("GET / HTTP/1.1\r\nHost: [::1\r\n\r\n", None),
+            ("GET / HTTP/1.1\r\nHost: [not-ipv6]:80\r\n\r\n", None),
+            (
+                "GET http://api.example.com/ HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+                Some("exact"),
+            ),
+            ("GET http://api.example.com/ HTTP/1.0\r\n\r\n", Some("exact")),
+            ("GET https://files.example.com:443/foo/item?q=1 HTTP/1.0\r\n\r\n", Some("files")),
+            ("GET app+v1://api.example.com?q=1 HTTP/1.0\r\n\r\n", Some("exact")),
+            ("GET http://api.example.com/ HTTP/1.1\r\n\r\n", None),
+            ("GET http://api.example.com:bad/ HTTP/1.1\r\n\r\n", None),
+            ("GET http://api.example.com:bad/ HTTP/1.1\r\nHost: api.example.com:bad\r\n\r\n", None),
+            ("GET http://api.example.com:bad/ HTTP/1.0\r\n\r\n", None),
+        ] {
+            let (mut client, stream) = tokio::io::duplex(2048);
+            let mut session = Session::new_h1(Box::new(stream));
+            client.write_all(request.as_bytes()).await.unwrap();
+            assert!(session.read_request().await.unwrap());
+            let mut ctx = proxy.new_ctx();
+            let result = proxy.upstream_peer(&mut session, &mut ctx).await;
+            assert_eq!(ctx.matched_rule_name.as_deref(), expected_rule, "{request}");
+            if expected_rule.is_some() {
+                result.unwrap();
+                continue;
+            }
+            assert!(ctx.matched_route.is_none() && ctx.selected_target.is_none());
+            let error = result.unwrap_err();
+            let failure = proxy.fail_to_proxy(&mut session, &error, &mut ctx).await;
+            assert_eq!(failure.error_code, 400, "{request}");
+            drop(session);
+            let mut response = String::new();
+            client.read_to_string(&mut response).await.unwrap();
+            assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{response}");
+        }
+    }
+
+    #[tokio::test]
+    async fn identical_http_requests_spread_with_random_and_stick_with_consistent() {
+        let mut rule =
+            rule("lb", &["example.com"], HttpUpstreamMatchRule::Host { path_groups: vec![] });
+        rule.upstream.targets.push(target("127.0.0.2", 8080, 1));
+        let health = GatewayHealth::default();
+        let balancer = LoadBalancer::default();
+        for (method, expected_targets) in
+            [(LoadBalanceMethod::Random, 2), (LoadBalanceMethod::Consistent, 1)]
+        {
+            rule.upstream.load_balance = method;
+            let route =
+                match_http_route(std::slice::from_ref(&rule), Some("example.com"), "/").unwrap();
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..128 {
+                let mut remaining = VecDeque::new();
+                let (_, selected) = resolve_peers(
+                    &route.upstream,
+                    &health,
+                    &balancer,
+                    "example.com",
+                    &mut remaining,
+                )
+                .await
+                .unwrap();
+                assert_eq!(remaining.capacity(), 0);
+                seen.insert(selected.address);
+            }
+            assert_eq!(seen.len(), expected_targets);
+        }
+    }
+
     #[tokio::test]
     async fn ipv6_upstreams_keep_the_scope_on_the_socket_and_use_the_ip_for_tls() {
         use pingora::upstreams::peer::Peer;
@@ -824,19 +1029,20 @@ mod tests {
             rule.upstream.targets = vec![target(host, 8443, 1)];
             rule.upstream.targets[0].tls = true;
             let route = match_http_route(&[rule], Some("test.example"), "/").unwrap();
-            let (peers, _) = resolve_peers(
+            let mut remaining = VecDeque::new();
+            let (peer, _) = resolve_peers(
                 &route.upstream,
                 &GatewayHealth::default(),
-                &AtomicUsize::new(0),
+                &LoadBalancer::default(),
                 "test.example",
-                "/",
+                &mut remaining,
             )
             .await
             .unwrap();
-            assert_eq!(peers.len(), 1);
-            assert_eq!(peers[0].sni, tls_name);
-            assert!(rustls::pki_types::ServerName::try_from(peers[0].sni.as_str()).is_ok());
-            assert_eq!(peers[0].address().to_string(), socket);
+            assert!(remaining.is_empty());
+            assert_eq!(peer.sni, tls_name);
+            assert!(rustls::pki_types::ServerName::try_from(peer.sni.as_str()).is_ok());
+            assert_eq!(peer.address().to_string(), socket);
         }
     }
 
@@ -857,6 +1063,87 @@ mod tests {
 
         let matched = match_http_route(&rules, Some("api.example.com"), "/api/v1").unwrap();
         assert_eq!(matched.rule_name, "exact");
+    }
+
+    #[test]
+    fn overlapping_domains_keep_declaration_order_within_each_class() {
+        let host = |name, domain| {
+            rule(name, &[domain], HttpUpstreamMatchRule::Host { path_groups: vec![] })
+        };
+        let routes = CompiledGatewayRoutes::compile(&[
+            host("broad", "*.example.com"),
+            host("narrow", "*.svc.example.com"),
+            host("first", "api.svc.example.com"),
+            host("duplicate", "API.svc.EXAMPLE.com."),
+            host("narrow-first", "*.svc.example.net"),
+            host("broad-last", "*.example.net"),
+        ])
+        .unwrap();
+        for (domain, name) in [
+            ("api.svc.example.com", "first"),
+            ("OTHER.SVC.EXAMPLE.COM.", "broad"),
+            ("other.svc.example.net", "narrow-first"),
+        ] {
+            assert_eq!(routes.match_http_route(Some(domain), "/").unwrap().rule_name, name);
+        }
+        assert!(routes.match_http_route(Some(".example.com"), "/").is_none());
+    }
+
+    #[test]
+    fn legacy_order_is_independent_of_suffix_and_path_length() {
+        let legacy = |name, domains: &[&str], prefix: &str| {
+            rule(name, domains, HttpUpstreamMatchRule::LegacyPathPrefix { prefix: prefix.into() })
+        };
+        let routes = CompiledGatewayRoutes::compile(&[
+            legacy("first fallback", &[], "/"),
+            legacy("long fallback", &[], "/v1/items"),
+            legacy("broad", &["*.example.com"], "/v1"),
+            legacy("specific", &["*.svc.example.com"], "/v1/items"),
+            legacy("other", &["*.svc.example.com"], "/other"),
+            legacy("exact", &["api.svc.example.com"], "/v1/items"),
+            legacy("exact second", &["api.svc.example.com"], "/v1/items/x"),
+            legacy("shadowed", &["a.host.example"], "/"),
+            rule("host", &["*.host.example"], HttpUpstreamMatchRule::Host { path_groups: vec![] }),
+        ])
+        .unwrap();
+        for (host, path, expected) in [
+            (None, "/v1/items", "first fallback"),
+            (Some("api.svc.example.com"), "/v1/items/x", "exact"),
+            (Some("api.svc.example.com"), "/v1/items2", "broad"),
+            (Some("api.svc.example.com"), "/other", "other"),
+            (Some("api.svc.example.com"), "/else", "first fallback"),
+            (Some("x.svc.example.com"), "/v1/items", "broad"),
+            (Some("a.host.example"), "/", "host"),
+        ] {
+            assert_eq!(routes.match_http_route(host, path).unwrap().rule_name, expected);
+        }
+        assert!(routes.match_http_route(None, "*").is_none());
+    }
+
+    #[test]
+    fn path_index_handles_root_and_utf8_segment_boundaries() {
+        let paths = ["/", "/ab", "/雪", "/雪/花/"].map(|prefix| HttpPathGroup {
+            prefix: prefix.into(),
+            rewrite_mode: PathRewriteMode::Preserve,
+            upstream: upstream_config(),
+        });
+        let routes = CompiledGatewayRoutes::compile(&[rule(
+            "utf8",
+            &["example.com"],
+            HttpUpstreamMatchRule::Host { path_groups: paths.into() },
+        )])
+        .unwrap();
+        for (path, expected) in [
+            ("/", Some("/")),
+            ("/abx", Some("/")),
+            ("/雪/花/🌷", Some("/雪/花")),
+            ("/雪/🌷🌷", Some("/雪")),
+            ("/ab//cd", Some("/ab")),
+            ("*", None),
+        ] {
+            let selected = routes.match_http_route(Some("example.com"), path).unwrap();
+            assert_eq!(selected.matched_prefix.as_deref(), expected);
+        }
     }
 
     #[test]
@@ -927,6 +1214,38 @@ mod tests {
             CompiledGatewayRoutes::compile(&[invalid]),
             Err(landscape_common::domain::gateway::GatewayRuleConfigError::DomainsRequired { .. })
         ));
+    }
+
+    #[test]
+    fn wildcard_without_suffix_is_neither_an_exact_domain_nor_a_fallback() {
+        for kind in [
+            HttpUpstreamMatchRule::SniProxy,
+            HttpUpstreamMatchRule::Host { path_groups: vec![] },
+            HttpUpstreamMatchRule::LegacyPathPrefix { prefix: "/".into() },
+        ] {
+            let old = rule("missing suffix", &["*."], kind.clone());
+            let routes = CompiledGatewayRoutes::compile(std::slice::from_ref(&old)).unwrap();
+            assert!(!routes.has_sni_routes());
+            assert!(routes.match_http_route(None, "/").is_none());
+            assert!(routes.match_http_route(Some("example.com"), "/").is_none());
+            assert!(routes.match_http_route(Some("*"), "/").is_none());
+            assert!(routes.match_sni_route("*").is_none());
+
+            let is_sni = matches!(kind, HttpUpstreamMatchRule::SniProxy);
+            let mixed = rule("mixed", &["example.com", "*."], kind);
+            let routes = CompiledGatewayRoutes::compile(&[old, mixed]).unwrap();
+            assert!(routes.match_http_route(None, "/").is_none());
+            assert!(routes.match_http_route(Some("*"), "/").is_none());
+            assert!(routes.match_sni_route("*").is_none());
+            if is_sni {
+                assert_eq!(routes.match_sni_route("EXAMPLE.com.").unwrap().rule_name, "mixed");
+            } else {
+                assert_eq!(
+                    routes.match_http_route(Some("EXAMPLE.com."), "/").unwrap().rule_name,
+                    "mixed"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1052,9 +1371,9 @@ mod tests {
         let (_, first_target) = resolve_peers(
             &selected.upstream,
             &proxy.health,
-            &proxy.round_robin_counter,
+            &proxy.balancer,
             "api.example.com",
-            "/api/items",
+            &mut VecDeque::new(),
         )
         .await
         .unwrap();
@@ -1090,9 +1409,9 @@ mod tests {
         let (_, next_target) = resolve_peers(
             &next.upstream,
             &proxy.health,
-            &proxy.round_robin_counter,
+            &proxy.balancer,
             "api.example.com",
-            "/api/items",
+            &mut VecDeque::new(),
         )
         .await
         .unwrap();
@@ -1112,6 +1431,9 @@ mod tests {
         assert_eq!(rewrite_path_and_query("/api/users?id=1", "/api"), "/users?id=1");
         assert_eq!(rewrite_path_and_query("/api", "/api"), "/");
         assert_eq!(rewrite_path_and_query("/foo", "/"), "/foo");
+        assert_eq!(rewrite_path_and_query("/api?x=?foo", "/api"), "/?x=?foo");
+        assert_eq!(rewrite_path_and_query("/api//file?", "/api"), "//file?");
+        assert_eq!(rewrite_path_and_query("/apix?x", "/api"), "/apix?x");
     }
 
     #[test]
@@ -1145,6 +1467,21 @@ mod tests {
         assert_eq!(request.headers.get("x-real-ip").unwrap(), "203.0.113.5");
         assert_eq!(forwarded.len(), 1);
         assert_eq!(forwarded[0], "for=203.0.113.5");
+    }
+
+    #[test]
+    fn ipv6_client_headers_quote_only_forwarded_and_keep_prior_hops() {
+        let mut request = RequestHeader::build("GET", b"/", None).unwrap();
+        request.insert_header("X-Forwarded-For", "192.0.2.1").unwrap();
+        request.insert_header("Forwarded", "for=192.0.2.1").unwrap();
+        request.insert_header("X-Real-IP", "192.0.2.1").unwrap();
+        apply_client_ip_headers(&mut request, "2001:db8::1".parse().unwrap()).unwrap();
+        let values = |name| {
+            request.headers.get_all(name).iter().map(|v| v.to_str().unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(values("x-forwarded-for"), ["192.0.2.1", "2001:db8::1"]);
+        assert_eq!(values("x-real-ip"), ["2001:db8::1"]);
+        assert_eq!(values("forwarded"), ["for=192.0.2.1", "for=\"[2001:db8::1]\""]);
     }
 
     #[test]

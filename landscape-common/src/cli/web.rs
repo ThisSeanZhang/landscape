@@ -95,13 +95,23 @@ pub struct WebCommArgs {
     #[clap(long, env = "LANDSCAPE_EBPF_MAP_SPACE", default_value = "default")]
     pub ebpf_map_space: String,
 
-    /// Manager user [default: root]
+    /// Administrator username for initial setup or the temporary --pass override
     #[clap(long = "user", env = "LANDSCAPE_ADMIN_USER")]
     pub admin_user: Option<String>,
 
-    /// Manager pass [default: root]
-    #[clap(long = "pass", env = "LANDSCAPE_ADMIN_PASS")]
+    /// Temporary login for this run. On first upgrade from file-based auth the active login is also migrated.
+    #[clap(long = "pass", env = "LANDSCAPE_ADMIN_PASS", hide_env_values = true)]
     pub admin_pass: Option<String>,
+
+    /// Allow creating the initial administrator account via WebUI when no users exist [default: false]
+    #[arg(
+        long,
+        env = "LANDSCAPE_ALLOW_WEB_INIT",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    pub allow_web_init: Option<bool>,
 
     /// Debug mode [default: false]
     #[arg(long, env = "LANDSCAPE_DEBUG")]
@@ -155,6 +165,9 @@ pub enum LandscapeAction {
 
     /// Geo source pipeline: fetch raw sources, build snapshots, inspect them
     Geo(crate::cli::geo::GeoArgs),
+
+    /// Authentication and administrator account management
+    Auth(crate::cli::auth::AuthArgs),
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -189,5 +202,56 @@ mod tests {
             "/project/target/debug/deps/landscape-webserver"
         )));
         assert!(!looks_like_test_binary(Path::new("/project/target/debug/deps/landscape")));
+    }
+
+    #[test]
+    fn parses_allow_web_init_and_auth_subcommands() {
+        let bare = WebCommArgs::try_parse_from(["landscape", "--allow-web-init"]).unwrap();
+        assert_eq!(bare.allow_web_init, Some(true));
+
+        let explicit_false =
+            WebCommArgs::try_parse_from(["landscape", "--allow-web-init=false"]).unwrap();
+        assert_eq!(explicit_false.allow_web_init, Some(false));
+
+        let before_subcommand =
+            WebCommArgs::try_parse_from(["landscape", "--allow-web-init", "auth", "info"]).unwrap();
+        assert_eq!(before_subcommand.allow_web_init, Some(true));
+        assert!(matches!(
+            before_subcommand.action,
+            Some(LandscapeAction::Auth(crate::cli::auth::AuthArgs {
+                action: crate::cli::auth::AuthAction::Info
+            }))
+        ));
+
+        let info = WebCommArgs::try_parse_from(["landscape", "auth", "info"]).unwrap();
+        assert!(matches!(
+            info.action,
+            Some(LandscapeAction::Auth(crate::cli::auth::AuthArgs {
+                action: crate::cli::auth::AuthAction::Info
+            }))
+        ));
+
+        let reset = WebCommArgs::try_parse_from([
+            "landscape",
+            "auth",
+            "reset-password",
+            "--user",
+            "admin",
+            "--pass",
+            "StrongPass1",
+            "--enable",
+        ])
+        .unwrap();
+        assert!(matches!(
+            reset.action,
+            Some(LandscapeAction::Auth(crate::cli::auth::AuthArgs {
+                action: crate::cli::auth::AuthAction::ResetPassword {
+                    user: Some(ref u),
+                    pass: Some(ref p),
+                    stdin: false,
+                    enable: true
+                }
+            })) if u == "admin" && p == "StrongPass1"
+        ));
     }
 }

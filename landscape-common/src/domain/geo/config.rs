@@ -105,6 +105,9 @@ pub struct GeoSiteLookupResult {
     pub values: Vec<GeoSiteFileConfig>,
 }
 
+/// Marks a rule that excludes names from the other rules of its key.
+pub const GEO_SITE_EXCEPTION_ATTRIBUTE: &str = "@@";
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GeoSiteFileConfig {

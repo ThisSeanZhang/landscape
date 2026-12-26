@@ -22,6 +22,7 @@ pub fn get_dst_ip_rule_config_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/dst_ip_rules",
     tag = "Destination IP Rules",
+    summary = "List destination IP rules",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<WanIpRuleConfig>>))
 )]
 async fn get_dst_ip_rules(
@@ -35,6 +36,7 @@ async fn get_dst_ip_rules(
     get,
     path = "/dst_ip_rules/flow/{flow_id}",
     tag = "Destination IP Rules",
+    summary = "List destination IP rules for a flow",
     params(("flow_id" = u32, Path, description = "Flow ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<WanIpRuleConfig>>))
 )]
@@ -51,6 +53,7 @@ async fn get_flow_dst_ip_rules(
     get,
     path = "/dst_ip_rules/{id}",
     tag = "Destination IP Rules",
+    summary = "Get a destination IP rule",
     params(("id" = Uuid, Path, description = "Destination IP rule ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<WanIpRuleConfig>),
@@ -68,6 +71,7 @@ async fn get_dst_ip_rule(
     put,
     path = "/dst_ip_rules/{id}",
     tag = "Destination IP Rules",
+    summary = "Update a destination IP rule",
     params(("id" = Uuid, Path, description = "Destination IP rule ID")),
     request_body = WanIpRuleConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<WanIpRuleConfig>))
@@ -86,6 +90,7 @@ async fn modify_dst_ip_rules(
     post,
     path = "/dst_ip_rules",
     tag = "Destination IP Rules",
+    summary = "Create a destination IP rule",
     request_body = WanIpRuleConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<WanIpRuleConfig>))
 )]
@@ -101,6 +106,7 @@ async fn add_dst_ip_rules(
     post,
     path = "/dst_ip_rules/batch",
     tag = "Destination IP Rules",
+    summary = "Create destination IP rules in bulk",
     request_body = Vec<WanIpRuleConfig>,
     responses((status = 200, description = "Success"))
 )]
@@ -116,6 +122,7 @@ async fn add_many_dst_ip_rules(
     delete,
     path = "/dst_ip_rules/{id}",
     tag = "Destination IP Rules",
+    summary = "Delete a destination IP rule",
     params(("id" = Uuid, Path, description = "Destination IP rule ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]

@@ -41,6 +41,7 @@ pub struct GatewayStatus {
     get,
     path = "/rules",
     tag = "Gateway",
+    summary = "List gateway rules",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<HttpUpstreamRuleConfig>>))
 )]
 async fn list_gateway_rules(
@@ -54,6 +55,7 @@ async fn list_gateway_rules(
     post,
     path = "/rules",
     tag = "Gateway",
+    summary = "Create a gateway rule",
     request_body = HttpUpstreamRuleConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<HttpUpstreamRuleConfig>))
 )]
@@ -71,6 +73,7 @@ async fn create_gateway_rule(
     path = "/rules/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "Gateway",
+    summary = "Update a gateway rule",
     request_body = HttpUpstreamRuleConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<HttpUpstreamRuleConfig>))
 )]
@@ -89,6 +92,7 @@ async fn update_gateway_rule(
     get,
     path = "/rules/{id}",
     tag = "Gateway",
+    summary = "Get a gateway rule",
     params(("id" = Uuid, Path, description = "Gateway rule ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<HttpUpstreamRuleConfig>),
@@ -111,6 +115,7 @@ async fn get_gateway_rule(
     delete,
     path = "/rules/{id}",
     tag = "Gateway",
+    summary = "Delete a gateway rule",
     params(("id" = Uuid, Path, description = "Gateway rule ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]
@@ -127,6 +132,7 @@ async fn delete_gateway_rule(
     get,
     path = "/status",
     tag = "Gateway",
+    summary = "Get reverse proxy gateway status",
     responses((status = 200, description = "Success", body = CommonApiResp<GatewayStatus>))
 )]
 async fn get_gateway_status(
@@ -143,6 +149,7 @@ async fn get_gateway_status(
     post,
     path = "/restart",
     tag = "Gateway",
+    summary = "Restart the reverse proxy gateway",
     responses(
         (status = 200, description = "Success", body = CommonApiResp<GatewayStatus>),
         (status = 500, description = "gateway.stop_failed: Failed to stop the previous gateway server"),

@@ -2,6 +2,7 @@ use super::cmd::enter_netns;
 use super::env::ClientIfaceInfo;
 use landscape::wan_service::pppoe_client::{PPPoEClientConfig, run};
 use landscape_common::domain::wan::link::{LinkStateHandle, SessionRuntime};
+use landscape_common::route::RouteTargetKind;
 use landscape_common::route::dataplane::{FlowWanTargets, WanTargetBatch, WanTargetCandidate};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_ebpf::runtime::EbpfRuntime;
@@ -131,7 +132,7 @@ pub(super) fn start_client(
                 ifindex: cfg.index,
                 link_chain_id: cfg.chain_id,
                 has_mac: true,
-                is_docker: false,
+                kind: RouteTargetKind::WanLink,
                 weight: 1,
             };
             ebpf_rt

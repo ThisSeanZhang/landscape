@@ -22,7 +22,6 @@ fn current_xid(fsm: &DhcpV4Fsm) -> u32 {
         DhcpState::Discovering { xid, .. } | DhcpState::Requesting { xid, .. } => *xid,
         DhcpState::Bound { lease }
         | DhcpState::Renewing { lease }
-        | DhcpState::WaitToRebind { lease }
         | DhcpState::Rebind { lease } => lease.xid,
     }
 }
@@ -42,6 +41,18 @@ pub(crate) fn ack_msg(xid: u32, yiaddr: Ipv4Addr, lease_secs: u32) -> DhcpV4Mess
     msg.opts_mut().insert(DhcpOption::AddressLeaseTime(lease_secs));
     msg.opts_mut().insert(DhcpOption::SubnetMask(Ipv4Addr::new(255, 255, 255, 0)));
     msg
+}
+
+fn requesting_fsm() -> (DhcpV4Fsm, u32) {
+    let mut fsm = new_fsm();
+    let xid = current_xid(&fsm);
+    let mut offer = server_msg(MessageType::Offer, xid);
+    offer.set_yiaddr(OFFER_IP);
+    fsm.on_event(FsmEvent::Recv(offer));
+    let actions = fsm.on_event(FsmEvent::TimerFired);
+    assert_eq!(msg_type_of(sends(&actions)[0].0), Some(MessageType::Request));
+    fsm.on_sent();
+    (fsm, xid)
 }
 
 fn bound_fsm(renew: u64, rebind: u64, lease: u64) -> DhcpV4Fsm {
@@ -76,7 +87,7 @@ fn timers(actions: &[FsmAction]) -> Vec<Duration> {
     actions
         .iter()
         .filter_map(|a| match a {
-            FsmAction::ScheduleTimer(d) => Some(*d),
+            FsmAction::ScheduleTimer(at) => Some(at.saturating_duration_since(Instant::now())),
             _ => None,
         })
         .collect()
@@ -110,31 +121,37 @@ fn lease_opts(lease: u32, t1: Option<u32>, t2: Option<u32>) -> DhcpV4Options {
 
 #[test]
 fn malformed_lease_options_fall_back_to_rfc_defaults() {
-    assert_eq!(get_renew_times(&lease_opts(100, None, None)).unwrap(), (50, 87, 100));
-    assert_eq!(get_renew_times(&lease_opts(100, Some(0), Some(0))).unwrap(), (50, 87, 100));
-    assert_eq!(get_renew_times(&lease_opts(100, Some(10), Some(20))).unwrap(), (10, 20, 100));
-    assert_eq!(get_renew_times(&lease_opts(100, Some(90), Some(80))).unwrap(), (90, 91, 100));
+    assert!(get_renew_times(&DhcpV4Options::default()).is_none());
+    assert!(get_renew_times(&lease_opts(0, None, None)).is_none());
+    let defaults =
+        (Duration::from_secs(50), Duration::from_millis(87_500), Duration::from_secs(100));
+    assert_eq!(get_renew_times(&lease_opts(100, None, None)), Some(defaults));
+    for (t1, t2) in [(0, 10), (20, 0), (90, 80), (99, 99), (10, 100), (120, 200)] {
+        assert_eq!(get_renew_times(&lease_opts(100, Some(t1), Some(t2))), Some(defaults));
+    }
+    assert_eq!(
+        get_renew_times(&lease_opts(100, Some(10), Some(20))).unwrap(),
+        (Duration::from_secs(10), Duration::from_secs(20), Duration::from_secs(100))
+    );
     assert_eq!(
         get_renew_times(&lease_opts(u32::MAX, Some(1), Some(2))).unwrap(),
-        (1, 2, u32::MAX as u64)
+        (Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(u32::MAX.into()))
     );
-    assert!(get_renew_times(&DhcpV4Options::default()).is_none());
-    for (lease, t1, t2) in [
-        (0u32, None, None),
-        (0, Some(0), Some(0)),
-        (1, None, None),
-        (2, Some(1), Some(1)),
-        (100, Some(90), Some(80)),
-        (100, Some(120), Some(200)),
-        (100, Some(99), Some(99)),
-        (u32::MAX, Some(1), Some(2)),
-    ] {
-        let (renew, rebind, lease) =
-            get_renew_times(&lease_opts(lease, t1, t2)).expect("always resolvable");
-        assert!(renew >= 1, "renew must be >= 1s (lease={lease}, t1={t1:?}, t2={t2:?})");
-        assert!(rebind > renew, "rebind must exceed renew (lease={lease}, t1={t1:?}, t2={t2:?})");
-        assert!(rebind <= lease, "rebind must not exceed the lease (lease={lease})");
-    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn zero_lease_offer_and_ack_are_ignored() {
+    let mut fsm = new_fsm();
+    let xid = current_xid(&fsm);
+    let mut offer = server_msg(MessageType::Offer, xid);
+    offer.set_yiaddr(OFFER_IP);
+    offer.opts_mut().insert(DhcpOption::AddressLeaseTime(0));
+    assert!(fsm.on_event(FsmEvent::Recv(offer)).is_empty());
+    assert!(matches!(fsm.state, DhcpState::Discovering { .. }));
+
+    let (mut fsm, xid) = requesting_fsm();
+    assert!(fsm.on_event(FsmEvent::Recv(ack_msg(xid, OFFER_IP, 0))).is_empty());
+    assert!(matches!(fsm.state, DhcpState::Requesting { .. }));
 }
 
 #[tokio::test(start_paused = true)]
@@ -241,6 +258,7 @@ async fn offer_request_ack_binds_lease() {
     assert_eq!(msg_type_of(sends(&actions)[0].0), Some(MessageType::Request));
     let wait = timers(&actions)[0].as_secs();
     assert!((3..=5).contains(&wait), "request retransmit wait {wait}s outside 3-5s");
+    fsm.on_sent();
 
     let actions = fsm.on_event(FsmEvent::Recv(ack_msg(xid, OFFER_IP, 100)));
     let params = bind_lease(&actions).expect("ack must bind lease");
@@ -256,12 +274,7 @@ async fn offer_request_ack_binds_lease() {
 
 #[tokio::test(start_paused = true)]
 async fn ack_with_mismatched_yiaddr_ignored() {
-    let mut fsm = new_fsm();
-    let xid = current_xid(&fsm);
-
-    let mut offer = server_msg(MessageType::Offer, xid);
-    offer.set_yiaddr(OFFER_IP);
-    fsm.on_event(FsmEvent::Recv(offer));
+    let (mut fsm, xid) = requesting_fsm();
 
     let actions = fsm.on_event(FsmEvent::Recv(ack_msg(xid, Ipv4Addr::new(192, 0, 2, 99), 100)));
     assert!(actions.is_empty());
@@ -317,7 +330,7 @@ async fn t1_transitions_to_renewing_with_unicast_dest() {
     assert_eq!(sends(&actions).len(), 1);
     assert_eq!(sends(&actions)[0].1, SERVER_IP);
     assert_eq!(msg_type_of(sends(&actions)[0].0), Some(MessageType::Request));
-    assert_eq!(timers(&actions), vec![Duration::from_secs(60)]);
+    assert_eq!(timers(&actions), vec![Duration::from_secs(37)]);
     assert_eq!(fsm.leased_ip(), Some(OFFER_IP));
 
     match &fsm.state {
@@ -339,37 +352,146 @@ async fn renew_retransmit_waits_half_of_remaining_time_until_t2() {
     assert_eq!(timers(&actions), vec![Duration::from_secs(1980)]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn renew_near_t2_waits_to_rebind_then_broadcasts() {
-    let mut fsm = bound_fsm(50, 80, 200);
-    tokio::time::advance(Duration::from_secs(50)).await;
-
-    let actions = fsm.on_event(FsmEvent::TimerFired);
-    assert!(matches!(&fsm.state, DhcpState::Renewing { .. }));
-    assert_eq!(timers(&actions), vec![Duration::from_secs(60)]);
-    assert_eq!(fsm.leased_ip(), Some(OFFER_IP));
-
-    tokio::time::advance(Duration::from_secs(60)).await;
-    let actions = fsm.on_event(FsmEvent::TimerFired);
-    assert_eq!(sends(&actions).len(), 1);
-    assert_eq!(timers(&actions), vec![Duration::ZERO]);
-    assert!(matches!(&fsm.state, DhcpState::WaitToRebind { .. }));
-    assert_eq!(fsm.leased_ip(), Some(OFFER_IP));
-
-    let actions = fsm.on_event(FsmEvent::TimerFired);
-    assert_eq!(sends(&actions).len(), 1);
-    assert_eq!(sends(&actions)[0].1, Ipv4Addr::BROADCAST);
-    assert_eq!(timers(&actions), vec![Duration::from_secs(60)]);
-    assert!(matches!(&fsm.state, DhcpState::Rebind { .. }));
-    assert_eq!(fsm.leased_ip(), Some(OFFER_IP));
-
-    tokio::time::advance(Duration::from_secs(120)).await;
-    let actions = fsm.on_event(FsmEvent::TimerFired);
-    assert_eq!(sends(&actions).len(), 1);
-    assert_eq!(msg_type_of(sends(&actions)[0].0), Some(MessageType::Discover));
-    assert!(actions.iter().any(|a| matches!(a, FsmAction::ReleaseLease)));
-    assert!(matches!(&fsm.state, DhcpState::Discovering { .. }));
+fn assert_expired(fsm: &DhcpV4Fsm, actions: &[FsmAction]) {
+    assert!(matches!(
+        actions,
+        [FsmAction::ReleaseLease, FsmAction::Send { msg, dest }, FsmAction::ScheduleTimer(at)]
+            if msg_type_of(msg) == Some(MessageType::Discover)
+                && msg.ciaddr().is_unspecified() && *dest == Ipv4Addr::BROADCAST
+                && *at > Instant::now()
+    ));
+    assert!(matches!(fsm.state, DhcpState::Discovering { .. }));
     assert_eq!(fsm.leased_ip(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_ack_uses_original_request_for_lifetimes_and_expiry() {
+    let (mut fsm, xid) = requesting_fsm();
+    let start = Instant::now();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    // A same-xid retransmission must not move the start of the lease.
+    fsm.on_event(FsmEvent::TimerFired);
+    fsm.on_sent();
+    let bound = fsm.on_event(FsmEvent::Recv(ack_msg(xid, OFFER_IP, 10)));
+    let params = bind_lease(&bound).unwrap();
+    assert_eq!((params.renew_time, params.lease_time), (1, 6));
+    assert_eq!(timers(&bound), [Duration::from_secs(1)]);
+
+    tokio::time::advance(timers(&bound)[0]).await;
+    let renew = fsm.on_event(FsmEvent::TimerFired);
+    assert_eq!(sends(&renew)[0].1, SERVER_IP);
+    assert_eq!(timers(&renew), [Duration::from_millis(3750)]);
+    tokio::time::advance(timers(&renew)[0]).await;
+    let rebind = fsm.on_event(FsmEvent::TimerFired);
+    assert_eq!(sends(&rebind)[0].1, Ipv4Addr::BROADCAST);
+    assert_eq!(timers(&rebind), [Duration::from_millis(1250)]);
+    tokio::time::advance(timers(&rebind)[0]).await;
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+    let expired = fsm.on_event(FsmEvent::TimerFired);
+    assert_expired(&fsm, &expired);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ack_requires_a_sent_request_and_an_unexpired_grant() {
+    let (mut fsm, xid) = requesting_fsm();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(fsm.on_event(FsmEvent::Recv(ack_msg(xid, OFFER_IP, 1))).is_empty());
+    assert!(matches!(fsm.state, DhcpState::Requesting { .. }));
+    assert_eq!(fsm.leased_ip(), None);
+
+    let mut fsm = bound_fsm(10, 20, 30);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    fsm.on_event(FsmEvent::TimerFired);
+    let ack = ack_msg(current_xid(&fsm), OFFER_IP, 2);
+    assert!(fsm.on_event(FsmEvent::Recv(ack.clone())).is_empty());
+    fsm.on_sent();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(fsm.on_event(FsmEvent::Recv(ack)).is_empty());
+    assert!(matches!(fsm.state, DhcpState::Renewing { .. }));
+
+    tokio::time::advance(Duration::from_secs(8)).await;
+    fsm.on_event(FsmEvent::TimerFired);
+    let ack = ack_msg(current_xid(&fsm), OFFER_IP, 100);
+    // Rebind gets a fresh xid and cannot use Renew's transmission time.
+    assert!(fsm.on_event(FsmEvent::Recv(ack.clone())).is_empty());
+    fsm.on_sent();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    let bound = fsm.on_event(FsmEvent::Recv(ack));
+    assert_eq!(bind_lease(&bound).unwrap().lease_time, 97);
+    assert_eq!(timers(&bound), [Duration::from_secs(47)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn short_leases_rebind_and_expire_at_exact_deadlines() {
+    for (lease, t1_ms, t2_ms) in
+        [(1, 500, 875), (2, 1000, 1750), (60, 30_000, 52_500), (100, 50_000, 87_500)]
+    {
+        let (mut fsm, xid) = requesting_fsm();
+        let t1 = Duration::from_millis(t1_ms);
+        let t2 = Duration::from_millis(t2_ms);
+        let mut ack = ack_msg(xid, OFFER_IP, lease);
+        if lease == 100 {
+            ack.opts_mut().insert(DhcpOption::Renewal(120));
+            ack.opts_mut().insert(DhcpOption::Rebinding(200));
+        }
+        let start = Instant::now();
+        let bound = fsm.on_event(FsmEvent::Recv(ack));
+        assert_eq!(bind_lease(&bound).unwrap().lease_time, u64::from(lease));
+        assert_eq!(timers(&bound), [t1]);
+
+        tokio::time::advance(timers(&bound)[0]).await;
+        let renew = fsm.on_event(FsmEvent::TimerFired);
+        assert!(matches!(fsm.state, DhcpState::Renewing { .. }));
+        assert_eq!(sends(&renew)[0].1, SERVER_IP);
+        assert_eq!(timers(&renew), [t2 - t1]);
+
+        tokio::time::advance(timers(&renew)[0]).await;
+        assert_eq!(start.elapsed(), t2);
+        let rebind = fsm.on_event(FsmEvent::TimerFired);
+        assert!(matches!(fsm.state, DhcpState::Rebind { .. }));
+        assert_eq!(fsm.leased_ip(), Some(OFFER_IP));
+        assert_eq!(sends(&rebind).len(), 1);
+        assert_eq!(sends(&rebind)[0].1, Ipv4Addr::BROADCAST);
+        assert_eq!(timers(&rebind), [Duration::from_secs(u64::from(lease)) - t2]);
+
+        tokio::time::advance(timers(&rebind)[0]).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(lease.into()));
+        let expired = fsm.on_event(FsmEvent::TimerFired);
+        assert_expired(&fsm, &expired);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn long_leases_keep_halving_until_the_retry_floor_in_both_phases() {
+    for (lease, renew_count, rebind_count) in [(3600, 6, 4), (86400, 11, 9)] {
+        let (t1, t2) = (lease / 2, lease * 7 / 8);
+        let mut fsm = bound_fsm(t1, t2, lease);
+        let start = Instant::now();
+        tokio::time::advance(Duration::from_secs(t1)).await;
+        for (until, dest, count) in
+            [(t2, SERVER_IP, renew_count), (lease, Ipv4Addr::BROADCAST, rebind_count)]
+        {
+            let end = start + Duration::from_secs(until);
+            for _ in 0..count {
+                let remaining = end - Instant::now();
+                let actions = fsm.on_event(FsmEvent::TimerFired);
+                assert_eq!(sends(&actions).len(), 1);
+                assert_eq!(sends(&actions)[0].1, dest);
+                assert_eq!(msg_type_of(sends(&actions)[0].0), Some(MessageType::Request));
+                let wait = timers(&actions)[0];
+                assert!(!wait.is_zero() && wait <= remaining);
+                if remaining >= Duration::from_secs(120) {
+                    assert_eq!(wait, remaining / 2);
+                } else {
+                    assert_eq!(wait, remaining.min(Duration::from_secs(60)));
+                }
+                tokio::time::advance(wait).await;
+            }
+            assert_eq!(Instant::now(), end);
+        }
+        let expired = fsm.on_event(FsmEvent::TimerFired);
+        assert_expired(&fsm, &expired);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -381,9 +503,7 @@ async fn rebind_request_omits_server_identifier() {
     tokio::time::advance(Duration::from_secs(50)).await;
     fsm.on_event(FsmEvent::TimerFired);
 
-    tokio::time::advance(Duration::from_secs(60)).await;
-    fsm.on_event(FsmEvent::TimerFired);
-
+    tokio::time::advance(Duration::from_secs(30)).await;
     let actions = fsm.on_event(FsmEvent::TimerFired);
     assert!(matches!(&fsm.state, DhcpState::Rebind { .. }));
     assert_eq!(sends(&actions).len(), 1);
@@ -462,6 +582,7 @@ async fn renew_ack_accepts_any_yiaddr() {
     let mut fsm = bound_fsm(50, 87, 100);
     tokio::time::advance(Duration::from_secs(50)).await;
     fsm.on_event(FsmEvent::TimerFired);
+    fsm.on_sent();
 
     let renew_xid = current_xid(&fsm);
     let new_ip = Ipv4Addr::new(192, 0, 2, 77);
@@ -484,49 +605,41 @@ async fn expired_bound_deadline_renews_immediately_without_panicking() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn expired_wait_to_rebind_deadline_rebinds_immediately_without_panicking() {
+async fn delayed_wake_skips_stale_requests_and_preserves_fractional_deadlines() {
     let mut fsm = bound_fsm(50, 87, 100);
-    if let DhcpState::Bound { lease } = &mut fsm.state {
-        lease.renew_at = Instant::now() - Duration::from_secs(20);
-        lease.rebind_at = Instant::now() - Duration::from_secs(10);
+    tokio::time::advance(Duration::from_millis(99_999)).await;
+    let rebind = fsm.on_event(FsmEvent::TimerFired);
+    assert_eq!(sends(&rebind).len(), 1);
+    assert_eq!(sends(&rebind)[0].1, Ipv4Addr::BROADCAST);
+    assert_eq!(timers(&rebind), [Duration::from_millis(1)]);
+    assert!(matches!(fsm.state, DhcpState::Rebind { .. }));
+
+    // Even a matching reply cannot extend the old lease at expiry.
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let ack = ack_msg(current_xid(&fsm), OFFER_IP, 100);
+    let expired = fsm.on_event(FsmEvent::Recv(ack));
+    assert_expired(&fsm, &expired);
+
+    for wake_at_t1 in [false, true] {
+        let mut fsm = bound_fsm(50, 87, 100);
+        tokio::time::advance(Duration::from_secs(50)).await;
+        if wake_at_t1 {
+            fsm.on_event(FsmEvent::TimerFired);
+        }
+        tokio::time::advance(Duration::from_secs(51)).await;
+        let expired = fsm.on_event(FsmEvent::TimerFired);
+        assert_expired(&fsm, &expired);
     }
-    fsm.on_event(FsmEvent::TimerFired);
-    assert!(matches!(&fsm.state, DhcpState::WaitToRebind { .. }));
-    let actions = fsm.on_event(FsmEvent::TimerFired);
-    assert_eq!(sends(&actions).len(), 1);
-    assert!(matches!(&fsm.state, DhcpState::Rebind { .. }));
 }
 
 #[tokio::test(start_paused = true)]
-async fn is_initial_phase_truth_table_across_lifecycle() {
-    let mut fsm = new_fsm();
-    assert!(fsm.is_initial_phase(), "Discovering must use raw socket");
-
-    let xid = current_xid(&fsm);
-    let mut offer = server_msg(MessageType::Offer, xid);
-    offer.set_yiaddr(OFFER_IP);
-    fsm.on_event(FsmEvent::Recv(offer));
-    assert!(fsm.is_initial_phase(), "Requesting must use raw socket");
-
-    fsm.on_event(FsmEvent::Recv(ack_msg(xid, OFFER_IP, 1000)));
-    assert!(matches!(&fsm.state, DhcpState::Bound { .. }));
-    assert!(!fsm.is_initial_phase(), "Bound must use udp socket");
-
-    tokio::time::advance(Duration::from_secs(500)).await;
-    fsm.on_event(FsmEvent::TimerFired);
-    assert!(matches!(&fsm.state, DhcpState::Renewing { .. }));
-    assert!(!fsm.is_initial_phase(), "Renewing must use udp socket");
-
-    // t = 900s: past T2 (875s) but before lease expiry, so the next tick
-    // lands in WaitToRebind and then Rebind instead of a lease-expired Discover.
-    tokio::time::advance(Duration::from_secs(400)).await;
-    fsm.on_event(FsmEvent::TimerFired);
-    assert!(matches!(&fsm.state, DhcpState::WaitToRebind { .. }));
-    assert!(!fsm.is_initial_phase(), "WaitToRebind must use udp socket");
-
-    fsm.on_event(FsmEvent::TimerFired);
-    assert!(matches!(&fsm.state, DhcpState::Rebind { .. }));
-    assert!(fsm.is_initial_phase(), "Rebind must use raw socket");
+async fn expiry_takes_priority_when_t2_coincides_with_lease_end() {
+    let mut fsm = bound_fsm(1, 2, 2);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(timers(&fsm.on_event(FsmEvent::TimerFired)), [Duration::from_secs(1)]);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let expired = fsm.on_event(FsmEvent::TimerFired);
+    assert_expired(&fsm, &expired);
 }
 
 #[tokio::test(start_paused = true)]
@@ -557,12 +670,7 @@ async fn inbound_filters_drop_invalid_packets() {
 
 #[tokio::test(start_paused = true)]
 async fn ack_with_mismatched_xid_discarded() {
-    let mut fsm = new_fsm();
-    let xid = current_xid(&fsm);
-
-    let mut offer = server_msg(MessageType::Offer, xid);
-    offer.set_yiaddr(OFFER_IP);
-    fsm.on_event(FsmEvent::Recv(offer));
+    let (mut fsm, xid) = requesting_fsm();
 
     let actions = fsm.on_event(FsmEvent::Recv(ack_msg(xid.wrapping_add(7), OFFER_IP, 100)));
     assert!(actions.is_empty());
@@ -645,11 +753,7 @@ async fn request_wire_fields_follow_rfc_tables() {
 
 #[tokio::test(start_paused = true)]
 async fn ack_missing_required_options_keeps_requesting() {
-    let mut fsm = new_fsm();
-    let xid = current_xid(&fsm);
-    let mut offer = server_msg(MessageType::Offer, xid);
-    offer.set_yiaddr(OFFER_IP);
-    fsm.on_event(FsmEvent::Recv(offer));
+    let (mut fsm, xid) = requesting_fsm();
 
     let mut no_lease_time = server_msg(MessageType::Ack, xid);
     no_lease_time.set_yiaddr(OFFER_IP);
@@ -666,11 +770,7 @@ async fn ack_missing_required_options_keeps_requesting() {
 
 #[tokio::test(start_paused = true)]
 async fn explicit_t1_t2_flow_to_scheduler() {
-    let mut fsm = new_fsm();
-    let xid = current_xid(&fsm);
-    let mut offer = server_msg(MessageType::Offer, xid);
-    offer.set_yiaddr(OFFER_IP);
-    fsm.on_event(FsmEvent::Recv(offer));
+    let (mut fsm, xid) = requesting_fsm();
 
     let mut ack = ack_msg(xid, OFFER_IP, 1000);
     ack.opts_mut().insert(DhcpOption::Renewal(200));
@@ -714,20 +814,28 @@ async fn request_carries_client_identifier_and_param_list() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn rebind_ack_restores_bound() {
+async fn rebind_ack_replaces_server_identifier_for_the_next_renewal() {
     let mut fsm = bound_fsm(50, 80, 200);
+    if let DhcpState::Bound { lease } = &mut fsm.state {
+        lease.options.insert(DhcpOption::ServerIdentifier(SERVER_IP));
+    }
     tokio::time::advance(Duration::from_secs(50)).await;
-    fsm.on_event(FsmEvent::TimerFired);
+    assert_eq!(sends(&fsm.on_event(FsmEvent::TimerFired))[0].1, SERVER_IP);
 
-    tokio::time::advance(Duration::from_secs(60)).await;
-    fsm.on_event(FsmEvent::TimerFired);
-    fsm.on_event(FsmEvent::TimerFired);
-    assert!(matches!(&fsm.state, DhcpState::Rebind { .. }));
-
-    let rebind_xid = current_xid(&fsm);
-    let actions = fsm.on_event(FsmEvent::Recv(ack_msg(rebind_xid, OFFER_IP, 100)));
+    tokio::time::advance(Duration::from_secs(30)).await;
+    let broadcast = fsm.on_event(FsmEvent::TimerFired);
+    fsm.on_sent();
+    assert_eq!(sends(&broadcast)[0].1, Ipv4Addr::BROADCAST);
+    let failover = Ipv4Addr::new(192, 0, 2, 2);
+    let mut ack = ack_msg(sends(&broadcast)[0].0.xid(), OFFER_IP, 100);
+    ack.opts_mut().insert(DhcpOption::ServerIdentifier(failover));
+    let actions = fsm.on_event(FsmEvent::Recv(ack));
     assert!(bind_lease(&actions).is_some());
-    assert_eq!(timers(&actions), vec![Duration::from_secs(50)]);
+    assert!(!actions.iter().any(|a| matches!(a, FsmAction::ReleaseLease)));
+    assert_eq!(timers(&actions), [Duration::from_secs(50)]);
     assert!(matches!(&fsm.state, DhcpState::Bound { .. }));
     assert_eq!(fsm.leased_ip(), Some(OFFER_IP));
+
+    tokio::time::advance(Duration::from_secs(50)).await;
+    assert_eq!(sends(&fsm.on_event(FsmEvent::TimerFired))[0].1, failover);
 }

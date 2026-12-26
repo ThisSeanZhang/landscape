@@ -9,7 +9,8 @@ use landscape_common::{
     domain::flow::{FlowTarget, WeightedFlowTarget, config::FlowConfig},
     domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState},
     route::{
-        LanIPv6RouteKey, LanRouteInfo, LanRouteMode, RouteOwner, RouteTargetInfo, WanRouteTarget,
+        LanIPv6RouteKey, LanRouteInfo, LanRouteMode, RouteOwner, RouteTargetInfo, RouteTargetKind,
+        WanRouteTarget,
         dataplane::{PublishError, PublishOutcome, WanTargetBatch, WanTargetCandidate},
     },
 };
@@ -245,11 +246,16 @@ fn remove_all_wan_docker_notifies_and_refreshes_default_router() {
         let mut events = hub.subscribe_wan_route();
 
         let docker_owner = RouteOwner::Netns("docker0".to_string());
+        let native_owner = RouteOwner::Netns("native0".to_string());
         let wan_owner = RouteOwner::Link(Uuid::nil());
         let mut docker_route = ipv4_wan_route("docker0", Ipv4Addr::new(172, 17, 0, 1));
-        docker_route.info.is_docker = true;
+        docker_route.info.kind = RouteTargetKind::ThirdPartyContainer;
         docker_route.info.default_route = false;
+        let mut native_route = ipv4_wan_route("native0", Ipv4Addr::new(172, 18, 0, 1));
+        native_route.info.kind = RouteTargetKind::NativeContainer;
+        native_route.info.default_route = false;
         service.insert_ipv4_wan_route(&docker_owner, docker_route).await;
+        service.insert_ipv4_wan_route(&native_owner, native_route).await;
         service
             .insert_ipv4_wan_route(
                 &wan_owner,
@@ -257,6 +263,7 @@ fn remove_all_wan_docker_notifies_and_refreshes_default_router() {
             )
             .await;
         let _ = events.recv().await; // docker0 upserted
+        let _ = events.recv().await; // native0 upserted
         let _ = events.recv().await; // wan0 upserted
 
         service.remove_all_wan_docker().await;
@@ -271,6 +278,7 @@ fn remove_all_wan_docker_notifies_and_refreshes_default_router() {
         );
         assert!(tokio::time::timeout(Duration::from_millis(50), events.recv()).await.is_err());
         assert!(service.get_ipv4_wan_route(&docker_owner).await.is_none());
+        assert!(service.get_ipv4_wan_route(&native_owner).await.is_some());
         assert!(service.get_ipv4_wan_route(&wan_owner).await.is_some());
     });
 }
@@ -901,6 +909,36 @@ fn collect_refresh_netns_target_resolves_by_container_name() {
 }
 
 #[test]
+fn collect_refresh_distinguishes_docker_and_native_container_targets() {
+    let native_id = named_uuid("native-edge");
+    let mut wan_infos = WanRoutesByOwner::new();
+    wan_infos.insert(
+        RouteOwner::Netns("edge".to_string()),
+        ipv4_wan_route("docker-edge", Ipv4Addr::new(10, 0, 0, 1)),
+    );
+    wan_infos.insert(
+        RouteOwner::NativeContainer(native_id),
+        ipv4_wan_route("native-edge", Ipv4Addr::new(10, 0, 0, 2)),
+    );
+
+    let native_target =
+        WeightedFlowTarget::new(FlowTarget::NativeContainer { container_id: native_id }, 1);
+    let configs = vec![
+        flow_config(10, true, vec![netns_target("edge", 1)]),
+        flow_config(11, true, vec![native_target]),
+    ];
+
+    let result = collect_v4_targets(&configs, &wan_infos, &LinkHealths::new());
+    let docker_targets = result.get(&10).expect("flow_id 10 should be present");
+    let native_targets = result.get(&11).expect("flow_id 11 should be present");
+
+    assert_eq!(docker_targets.len(), 1);
+    assert_eq!(native_targets.len(), 1);
+    assert_eq!(docker_targets[0].ifindex, ifindex_for("docker-edge"));
+    assert_eq!(native_targets[0].ifindex, ifindex_for("native-edge"));
+}
+
+#[test]
 fn collect_refresh_multiple_flows_independent() {
     let mut wan_infos = WanRoutesByOwner::new();
     wan_infos.insert(link_owner("wan0"), ipv4_wan_route("wan0", Ipv4Addr::new(198, 51, 100, 1)));
@@ -1209,13 +1247,13 @@ impl landscape_common::route::dataplane::RouteTableDataplane for RecordingRouteD
 
         fn active_targets(
             candidates: &[WanTargetCandidate],
-        ) -> Vec<((u32, bool, bool, u16), u128)> {
-            let mut combined: Vec<((u32, bool, bool, u16), u128)> = Vec::new();
+        ) -> Vec<((u32, bool, RouteTargetKind, u16), u128)> {
+            let mut combined: Vec<((u32, bool, RouteTargetKind, u16), u128)> = Vec::new();
             for c in candidates {
                 if c.weight == 0 {
                     continue;
                 }
-                let key = (c.ifindex, c.has_mac, c.is_docker, c.link_chain_id);
+                let key = (c.ifindex, c.has_mac, c.kind, c.link_chain_id);
                 if let Some(entry) = combined.iter_mut().find(|(seen, _)| *seen == key) {
                     entry.1 += u128::from(c.weight);
                 } else {
@@ -2908,7 +2946,7 @@ async fn removing_nondefault_netns_v6_keeps_unrelated_default_and_wakes_worker()
     let owner = RouteOwner::Netns("ns0".into());
     let mut netns = ipv6_wan_default_route("ns0").info;
     netns.default_route = false;
-    netns.is_docker = true;
+    netns.kind = RouteTargetKind::ThirdPartyContainer;
     service.insert_ipv6_link_route(link, ipv6_wan_default_route("wan1")).await;
     service.insert_ipv6_wan_route(&owner, WanRouteTarget::netns(netns)).await;
     service.reconcile_kernel_routes().await;

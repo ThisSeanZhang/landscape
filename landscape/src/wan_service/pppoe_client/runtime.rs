@@ -14,7 +14,8 @@ use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, PppoeRuntime, SessionAccess, SessionIface, SessionRuntime, swap_if_changed,
+    LinkStateHandle, PppoeRuntime, SessionAccess, SessionIface, SessionRuntime, WanUpstreamDns,
+    swap_if_changed,
 };
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_common::utils::time::now_ms;
@@ -456,7 +457,7 @@ pub async fn run(
                                 }),
                             );
                             if let Some(session) = session.as_ref() {
-                                session.session_up(
+                                session.session_up_with_dns(
                                     SessionIface::new(
                                         config.index,
                                         config.iface_name.clone(),
@@ -470,6 +471,12 @@ pub async fn run(
                                     .with_v6_linklocal(handle.ipv6cp_client_linklocal)
                                     .with_mtu(Some(handle.mtu)),
                                     None,
+                                    WanUpstreamDns::from_ipv4(
+                                        nego_result
+                                            .primary_dns
+                                            .into_iter()
+                                            .chain(nego_result.secondary_dns),
+                                    ),
                                 );
                             }
                             session_handle = Some(handle);

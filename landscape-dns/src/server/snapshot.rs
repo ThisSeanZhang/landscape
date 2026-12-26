@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use arc_swap::ArcSwap;
 #[cfg(test)]
@@ -8,7 +8,7 @@ use landscape_common::domain::flow::DnsResultSink;
 use landscape_common::system::config::CacheRuntimeConfig;
 
 use crate::{
-    domain::ParsedDomain,
+    domain::{ParsedDomain, normalize_domain_text},
     resolve::{
         RuntimeSnapshot,
         cache::{CacheDNSItem, CacheHandle},
@@ -39,7 +39,7 @@ pub(crate) enum SnapshotPatch {
 /// Owns the current [`RuntimeSnapshot`] and applies [`SnapshotPatch`]es with
 /// cache migration and datapath side effects.
 pub(crate) struct SnapshotStore {
-    runtime: Arc<ArcSwap<RuntimeSnapshot>>,
+    runtime: ArcSwap<RuntimeSnapshot>,
     runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
     flow_id: u32,
     local_resolver: Arc<LocalResolver>,
@@ -57,11 +57,11 @@ impl SnapshotStore {
     ) -> Self {
         let cache = CacheHandle::new(runtime_config.clone(), flow_id, sink.clone());
         Self {
-            runtime: Arc::new(ArcSwap::from_pointee(RuntimeSnapshot {
+            runtime: ArcSwap::from_pointee(RuntimeSnapshot {
                 redirect_engine: Arc::new(redirect_engine),
                 resolve_engine: Arc::new(resolve_engine),
                 cache,
-            })),
+            }),
             runtime_config,
             flow_id,
             local_resolver,
@@ -87,136 +87,119 @@ impl SnapshotStore {
         self.runtime.load_full()
     }
 
+    /// The service serializes refreshes per flow. Use the same snapshot for
+    /// the unchanged engines, the cache scan and the old resolver identities.
     pub async fn apply(&self, patch: SnapshotPatch) {
-        match patch {
+        let current = self.runtime.load_full();
+        let redirect_only = matches!(patch, SnapshotPatch::Redirects { .. });
+        let ttl_cap = match &patch {
+            SnapshotPatch::Full { .. } | SnapshotPatch::Resolves { .. } => RULE_REFRESH_TTL_CAP,
+            _ => u32::MAX,
+        };
+        let (redirect_engine, resolve_engine) = match patch {
             SnapshotPatch::Full { redirect_engine, resolve_engine } => {
-                self.swap(
-                    Arc::new(redirect_engine),
-                    Arc::new(resolve_engine),
-                    Some(RULE_REFRESH_TTL_CAP),
-                )
-                .await;
+                (Arc::new(redirect_engine), Arc::new(resolve_engine))
             }
             SnapshotPatch::Resolves { resolve_engine } => {
-                let current = self.runtime.load_full();
-                self.swap(
-                    current.redirect_engine.clone(),
-                    Arc::new(resolve_engine),
-                    Some(RULE_REFRESH_TTL_CAP),
-                )
-                .await;
+                (current.redirect_engine.clone(), Arc::new(resolve_engine))
             }
             SnapshotPatch::Redirects { redirect_engine } => {
-                let current = self.runtime.load_full();
-                let new_cache =
-                    self.remove_redirected_cache(&current.cache, &redirect_engine).await;
-                self.publish(Arc::new(redirect_engine), current.resolve_engine.clone(), new_cache);
+                (Arc::new(redirect_engine), current.resolve_engine.clone())
             }
             SnapshotPatch::RebuildCache => {
-                let current = self.runtime.load_full();
-                self.swap(current.redirect_engine.clone(), current.resolve_engine.clone(), None)
-                    .await;
+                (current.redirect_engine.clone(), current.resolve_engine.clone())
             }
-        }
-    }
+        };
 
-    /// Rebuilds the cache, migrates surviving entries, publishes the new
-    /// runtime snapshot and refreshes the eBPF mark/route maps.
-    async fn swap(
-        &self,
-        redirect_engine: Arc<RedirectEngine>,
-        resolve_engine: Arc<ResolveEngine>,
-        ttl_cap: Option<u32>,
-    ) {
-        let new_cache =
-            CacheHandle::new(self.runtime_config.clone(), self.flow_id, self.sink.clone());
-        self.migrate_cache(&new_cache, &redirect_engine, &resolve_engine, ttl_cap).await;
-        new_cache.run_pending_tasks().await;
-        self.publish(redirect_engine, resolve_engine, new_cache);
-    }
-
-    fn publish(
-        &self,
-        redirect_engine: Arc<RedirectEngine>,
-        resolve_engine: Arc<ResolveEngine>,
-        new_cache: CacheHandle,
-    ) {
-        // Drain writes to the old map before replacing it. A query holding the
-        // old snapshot may still finish and respond to its client.
-        self.runtime.load().cache.retire();
-        new_cache.refresh_marks();
-        self.runtime.store(Arc::new(RuntimeSnapshot {
-            redirect_engine,
-            resolve_engine,
-            cache: new_cache,
-        }));
-    }
-
-    async fn remove_redirected_cache(
-        &self,
-        current_cache: &CacheHandle,
-        redirects: &RedirectEngine,
-    ) -> CacheHandle {
-        let new_cache =
-            CacheHandle::new(self.runtime_config.clone(), self.flow_id, self.sink.clone());
-        for (key, value) in current_cache.iter() {
-            let (domain, req_type) = &*key;
-            let Ok(pd) = ParsedDomain::new(domain) else { continue };
-            if value.is_live()
-                && redirects
-                    .lookup(&pd, *req_type, self.local_resolver.local_answer_provider())
-                    .is_none()
-            {
-                new_cache.insert_raw((domain.clone(), *req_type), value).await;
+        let cache = CacheHandle::new(self.runtime_config.clone(), self.flow_id, self.sink.clone());
+        for (key, item) in current.cache.iter() {
+            // The refresh cap applies to the original lifetime. Reject expired
+            // entries before matching or cloning any records.
+            let min_ttl = item.min_ttl.min(ttl_cap);
+            if item.insert_time.elapsed().as_secs() >= u64::from(min_ttl) {
+                continue;
             }
-        }
-        new_cache.run_pending_tasks().await;
-        new_cache
-    }
-
-    async fn migrate_cache(
-        &self,
-        new_cache: &CacheHandle,
-        redirects: &RedirectEngine,
-        resolves: &ResolveEngine,
-        ttl_cap: Option<u32>,
-    ) {
-        let current = self.runtime.load_full();
-
-        for (key, cache_item) in current.cache.iter() {
-            let (domain, req_type) = &*key;
-            let Ok(pd) = ParsedDomain::new(domain) else { continue };
-            if redirects
-                .lookup(&pd, *req_type, self.local_resolver.local_answer_provider())
+            let (domain, query_type) = &*key;
+            let Some(name) = cache_domain_name(domain) else { continue };
+            if redirect_engine
+                .select(&name, *query_type, self.local_resolver.local_answer_provider())
                 .is_some()
             {
                 continue;
             }
-            if let Some(resolver) = resolves.find_match(&pd) {
-                // Reuse only data obtained under the winning rule and upstream.
-                let old = cache_item
-                    .matched_rule_order
-                    .and_then(|order| current.resolve_engine.get(order))
-                    .or_else(|| current.resolve_engine.find_match(&pd));
-                if cache_item.matched_rule_id.is_some_and(|id| id != resolver.get_config_id())
-                    || !old.is_some_and(|old| old.can_reuse_answers_with(resolver))
-                {
+            let item = if redirect_only {
+                item
+            } else {
+                let Some(migrated) =
+                    migrate_item(item, &name, &current.resolve_engine, &resolve_engine, min_ttl)
+                else {
                     continue;
-                }
-                let new_item = CacheDNSItem {
-                    answer: cache_item.answer.clone(),
-                    mark: resolver.mark().clone(),
-                    insert_time: cache_item.insert_time,
-                    min_ttl: ttl_cap.map_or(cache_item.min_ttl, |cap| cache_item.min_ttl.min(cap)),
-                    filter: resolver.filter_mode(),
-                    matched_rule_id: Some(resolver.get_config_id()),
-                    matched_rule_order: Some(resolver.order()),
                 };
-
-                if new_item.is_live() {
-                    new_cache.insert_raw((domain.clone(), *req_type), Arc::new(new_item)).await;
-                }
-            }
+                migrated
+            };
+            cache.insert_raw((domain.clone(), *query_type), item).await;
         }
+        cache.run_pending_tasks().await;
+
+        // Drain writes to the old map before replacing it. A query holding the
+        // old snapshot may still finish and respond to its client.
+        current.cache.retire();
+        cache.refresh_marks();
+        self.runtime.store(Arc::new(RuntimeSnapshot { redirect_engine, resolve_engine, cache }));
     }
+}
+
+// Cache keys come from ParsedDomain::raw. Ordinary names can be matched
+// directly. Preserve Hickory's text parsing for escaped wire labels.
+fn cache_domain_name(domain: &str) -> Option<Cow<'_, str>> {
+    if domain.is_ascii() && !domain.contains('\\') {
+        Some(normalize_domain_text(domain))
+    } else {
+        Some(Cow::Owned(ParsedDomain::new(domain).ok()?.name().to_owned()))
+    }
+}
+
+fn migrate_item(
+    item: Arc<CacheDNSItem>,
+    name: &str,
+    current: &ResolveEngine,
+    next: &ResolveEngine,
+    min_ttl: u32,
+) -> Option<Arc<CacheDNSItem>> {
+    let resolver = next.find_match_normalized(name)?;
+    let old = item
+        .matched_rule_order
+        .and_then(|order| current.get(order))
+        .or_else(|| current.find_match_normalized(name))?;
+    if item.matched_rule_id.is_some_and(|id| id != resolver.get_config_id())
+        || !old.can_reuse_answers_with(resolver)
+    {
+        return None;
+    }
+
+    // Rebuilding a cache (or refreshing a short-lived answer) often leaves
+    // all metadata unchanged. Share the entire immutable entry in that case.
+    let mark = resolver.mark();
+    let filter = resolver.filter_mode();
+    let matched_rule_id = Some(resolver.get_config_id());
+    let matched_rule_order = Some(resolver.order());
+    if item.min_ttl == min_ttl
+        && item.matched_rule_id == matched_rule_id
+        && item.matched_rule_order == matched_rule_order
+        && item.filter == filter
+        && item.mark.mark == mark.mark
+        && item.mark.priority == mark.priority
+        && item.mark.qos == mark.qos
+    {
+        return Some(item);
+    }
+    Some(Arc::new(CacheDNSItem {
+        answer: item.answer.clone(),
+        mark: mark.clone(),
+        insert_time: item.insert_time,
+        min_ttl,
+        filter,
+        matched_rule_id,
+        matched_rule_order,
+    }))
 }

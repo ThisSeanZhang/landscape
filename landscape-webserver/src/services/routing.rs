@@ -31,7 +31,7 @@ fn link_health(
 ) -> Option<WanLinkHealthState> {
     match owner {
         RouteOwner::Link(link_id) => healths.get(link_id).map(|info| info.state),
-        RouteOwner::Netns(_) => None,
+        RouteOwner::Netns(_) | RouteOwner::NativeContainer(_) => None,
     }
 }
 
@@ -39,6 +39,7 @@ fn link_health(
     post,
     path = "/routing/reset_cache",
     tag = "Route",
+    summary = "Invalidate the LAN and WAN routing caches",
     responses((status = 200, description = "Success"))
 )]
 async fn reset_cache(State(state): State<LandscapeApp>) -> LandscapeApiResult<()> {
@@ -51,6 +52,7 @@ async fn reset_cache(State(state): State<LandscapeApp>) -> LandscapeApiResult<()
     post,
     path = "/routing/trace/flow_match",
     tag = "Route",
+    summary = "Trace how traffic matches a flow rule",
     request_body = FlowMatchRequest,
     responses((status = 200, description = "Success", body = CommonApiResp<FlowMatchResult>))
 )]
@@ -104,6 +106,7 @@ fn enrich_verdict_iface_names(result: &mut FlowVerdictResult, names: &HashMap<u3
     post,
     path = "/routing/trace/verdict",
     tag = "Route",
+    summary = "Trace the routing decision for a flow",
     request_body = FlowVerdictRequest,
     responses((status = 200, description = "Success", body = CommonApiResp<FlowVerdictResult>))
 )]
@@ -122,6 +125,7 @@ async fn trace_verdict(
     get,
     path = "/routing/status",
     tag = "Route",
+    summary = "Get current routing tables and status",
     responses((status = 200, description = "Success", body = CommonApiResp<RouteStatusView>))
 )]
 async fn get_routing_status(

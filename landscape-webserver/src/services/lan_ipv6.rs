@@ -27,6 +27,7 @@ pub fn get_lan_ipv6_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/lan_ipv6/status",
     tag = "LAN IPv6",
+    summary = "List LAN IPv6 service statuses",
     operation_id = "get_all_lan_ipv6_status",
     responses((status = 200, description = "Success", body = CommonApiResp<HashMap<String, ServiceStatus>>))
 )]
@@ -40,6 +41,7 @@ async fn get_all_status(
     get,
     path = "/lan_ipv6",
     tag = "LAN IPv6",
+    summary = "List LAN IPv6 configurations",
     operation_id = "get_all_lan_ipv6_configs",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<ApiLanIPv6ServiceConfigV2>>))
 )]
@@ -55,6 +57,7 @@ async fn get_all_lan_ipv6_configs(
     get,
     path = "/lan_ipv6/{lan_network_id}",
     tag = "LAN IPv6",
+    summary = "Get IPv6 settings for a LAN",
     params(("lan_network_id" = uuid::Uuid, Path, description = "LAN network ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<ApiLanIPv6ServiceConfigV2>),
@@ -74,6 +77,7 @@ async fn get_lan_ipv6_config(
     post,
     path = "/lan_ipv6",
     tag = "LAN IPv6",
+    summary = "Configure IPv6 for a LAN",
     request_body = ApiLanIPv6ServiceConfigV2,
     responses((status = 200, description = "Success"))
 )]
@@ -89,6 +93,7 @@ async fn create_lan_ipv6_config(
     path = "/lan_ipv6/{lan_network_id}",
     params(("lan_network_id" = uuid::Uuid, Path)),
     tag = "LAN IPv6",
+    summary = "Update IPv6 settings for a LAN",
     request_body = ApiLanIPv6ServiceConfigV2,
     responses((status = 200, description = "Success"))
 )]
@@ -121,6 +126,7 @@ async fn write_config(
     delete,
     path = "/lan_ipv6/{lan_network_id}",
     tag = "LAN IPv6",
+    summary = "Stop LAN IPv6 and remove its configuration",
     params(("lan_network_id" = uuid::Uuid, Path, description = "LAN network ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<Option<ServiceStatus>>))
 )]

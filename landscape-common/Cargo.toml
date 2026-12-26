@@ -11,8 +11,9 @@ workspace = true
 
 [dependencies]
 base64 = { workspace = true }
+argon2 = { workspace = true }
+rand = { workspace = true }
 png = { workspace = true }
-subtle = { workspace = true }
 http = { workspace = true }
 landscape-macro = { path = "../landscape-macro" }
 
@@ -41,6 +42,8 @@ uuid = { workspace = true }
 
 libc = { workspace = true }
 idna = { workspace = true }
+percent-encoding = { workspace = true }
+form_urlencoded = { workspace = true }
 
 deku = { workspace = true }
 

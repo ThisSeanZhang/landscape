@@ -96,6 +96,13 @@ const rows = computed(() =>
             <n-tag size="small" :bordered="false" type="info">{{
               item.rule.match_type
             }}</n-tag>
+            <n-tag
+              v-if="item.rule.attributes.includes('@@')"
+              size="small"
+              :bordered="false"
+              type="success"
+              >{{ t("geo.geo_site.exception") }}</n-tag
+            >
             <code>{{ frontend.MASK_INFO(item.rule.value) }}</code>
           </template>
           <code v-else

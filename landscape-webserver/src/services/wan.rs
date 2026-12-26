@@ -24,6 +24,7 @@ pub fn get_route_wan_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/wan/status",
     tag = "Route WAN",
+    summary = "List WAN routing service statuses",
     responses((status = 200, description = "Success", body = CommonApiResp<HashMap<String, ServiceStatus>>))
 )]
 async fn get_all_route_wan_status(
@@ -36,6 +37,7 @@ async fn get_all_route_wan_status(
     get,
     path = "/wan/{iface_name}",
     tag = "Route WAN",
+    summary = "Get WAN routing settings for an interface",
     params(("iface_name" = String, Path, description = "Interface name")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<RouteWanServiceConfig>),
@@ -53,6 +55,7 @@ async fn get_route_wan_config(
     post,
     path = "/wan",
     tag = "Route WAN",
+    summary = "Configure WAN routing for an interface",
     request_body = RouteWanServiceConfig,
     responses((status = 200, description = "Success"))
 )]
@@ -69,6 +72,7 @@ async fn create_wan_config(
     path = "/wan/{iface_name}",
     params(("iface_name" = String, Path)),
     tag = "Route WAN",
+    summary = "Update WAN routing settings for an interface",
     request_body = RouteWanServiceConfig,
     responses((status = 200, description = "Success"))
 )]
@@ -86,6 +90,7 @@ async fn update_wan_config(
     delete,
     path = "/wan/{iface_name}",
     tag = "Route WAN",
+    summary = "Stop WAN routing and remove its configuration",
     params(("iface_name" = String, Path, description = "Interface name")),
     responses((status = 200, description = "Success", body = CommonApiResp<Option<ServiceStatus>>))
 )]

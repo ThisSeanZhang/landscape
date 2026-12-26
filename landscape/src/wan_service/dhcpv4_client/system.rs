@@ -124,7 +124,8 @@ pub(crate) async fn apply_lease(
                         router_ip,
                         config.default_router,
                     ),
-                ),
+                )
+                .with_ipv4_prefix(params.prefix as u8),
             )
             .await;
     } else {

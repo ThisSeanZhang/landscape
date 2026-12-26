@@ -18,6 +18,16 @@ landscape-database = { path = "../landscape-database" }
 landscape-dns = { path = "../landscape-dns" }
 landscape-gateway = { path = "../landscape-gateway", optional = true }
 http = { workspace = true }
+httpdate = { workspace = true }
+url = { workspace = true }
+regex = { workspace = true }
+encoding_rs = { workspace = true }
+num-bigint = { workspace = true }
+http-body-util = { workspace = true }
+hyper-rustls = { workspace = true }
+hyper-util = { workspace = true }
+tower = { workspace = true, features = ["timeout"] }
+webpki-roots = { workspace = true }
 landscape-metric = { path = "../landscape-metric" }
 landscape-protobuf = { path = "../landscape-protobuf" }
 
@@ -44,6 +54,7 @@ pem = { workspace = true }
 instant-acme = { workspace = true }
 base64 = { workspace = true }
 jsonwebtoken = { workspace = true }
+subtle = { workspace = true }
 x509-parser = { workspace = true }
 hmac = { workspace = true }
 md-5 = { workspace = true }
@@ -88,9 +99,6 @@ tracing-appender = { workspace = true }
 
 sysctl = { workspace = true }
 
-portable-pty = { workspace = true }
-# pseudoterminal = { version = "0.2.1", features = ["non-blocking"] }
-
 etherparse = { workspace = true }
 [dependencies.pnet]
 workspace = true
@@ -107,6 +115,7 @@ metric-persistent = ["landscape-metric/metric-persistent"]
 mem-track = ["landscape-common/mem-track", "landscape-metric/mem-track"]
 
 [dev-dependencies]
+tokio-rustls = { workspace = true }
 landscape-database = { path = "../landscape-database", features = ["test-support"] }
 axum = { workspace = true }
 sea-orm = { workspace = true }

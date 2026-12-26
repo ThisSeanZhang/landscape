@@ -27,8 +27,21 @@
 
 #define RT_SLOT_FLAG_PINNED 0x01U
 #define RT_SLOT_FLAG_HAS_MAC 0x02U
-#define RT_SLOT_FLAG_IS_DOCKER 0x04U
+#define RT_SLOT_FLAG_TARGET_KIND_LOW 0x04U
 #define RT_SLOT_FLAG_XDP_REDIRECT 0x08U
+#define RT_SLOT_FLAG_TARGET_KIND_HIGH 0x80U
+
+static __always_inline u8 rt_slot_target_kind_from_flags(u8 flags) {
+    return (u8)(((flags & RT_SLOT_FLAG_TARGET_KIND_LOW) ? 1U : 0U) |
+                ((flags & RT_SLOT_FLAG_TARGET_KIND_HIGH) ? 2U : 0U));
+}
+
+static __always_inline u8 rt_slot_target_kind_flags(u8 kind) {
+    u8 flags = 0U;
+    if (kind & 1U) flags |= RT_SLOT_FLAG_TARGET_KIND_LOW;
+    if (kind & 2U) flags |= RT_SLOT_FLAG_TARGET_KIND_HIGH;
+    return flags;
+}
 
 /* Unpromoted 1-packet LAN flows carry +4096 ticks (~16s @ HZ=250) virtual idle
  * age so single-packet scan floods are evicted before hot multi-packet LAN

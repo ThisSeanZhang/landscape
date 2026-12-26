@@ -18,6 +18,7 @@ pub struct Model {
     pub id: DBId,
     pub enable: bool,
     pub name: String,
+    pub display_name: Option<String>,
     #[sea_orm(column_type = "Json")]
     pub config: DBJson,
     pub network_mode: String,
@@ -52,6 +53,7 @@ impl TryFromModel<Model> for Container {
         Ok(Container {
             id: entity.id,
             enable: entity.enable,
+            display_name: entity.display_name,
             config,
             network_mode: decode_json_str(entity.network_mode, "network_mode")?,
             network_id: entity.network_id,
@@ -76,6 +78,7 @@ impl UpdateActiveModel<ActiveModel> for Container {
     fn update(self, active: &mut ActiveModel) {
         active.enable = Set(self.enable);
         active.name = Set(self.config.name.clone());
+        active.display_name = Set(self.display_name);
         active.config = Set(serde_json::to_value(&self.config).unwrap());
         active.network_mode = Set(self.network_mode.as_str().to_string());
         active.network_id = Set(self.network_id);

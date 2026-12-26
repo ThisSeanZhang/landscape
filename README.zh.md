@@ -101,7 +101,13 @@ mkdir -p /root/.landscape-router
 ./landscape-webserver
 ```
 
-默认参数：配置目录 `/root/.landscape-router`，HTTPS 端口 `6443`，用户/密码 `root` / `root`。首次登录后请立即修改默认密码。
+默认配置目录为 `/root/.landscape-router`，HTTPS 端口为 `6443`。全新安装时，如未配置凭据，Landscape 会为 `root` 生成随机密码。请以 root 身份运行 `./landscape-webserver auth info` 查看密码，首次登录时按提示修改。
+
+**从旧版升级时**，Landscape 会将当次生效的用户名和密码哈希保存为本地账号，包括启动参数或环境变量指定的凭据。之前使用 `root/root` 的用户仍可用它登录，进入管理界面前必须改密。请在可信网络中完成首次登录。
+
+使用 `--pass` 或 `LANDSCAPE_ADMIN_PASS` 启动时，WebUI 会提示当前使用临时凭据。迁移完成后，再次指定临时密码不会覆盖本地密码。忘记本地密码时，可用新的临时密码启动，登录 WebUI 重置本地密码，然后移除临时参数或环境变量并重启。
+
+如需通过 WebUI 创建首个管理员，请在首次启动前将 `landscape.toml` 中 `[auth]` 下的 `allow_web_init` 设为 `true`，并在可信网络中完成初始化。
 
 Landscape 可以在没有预置配置文件的情况下直接启动。如果你想通过 `landscape_init.toml` 进行初始化，请查看文档站中的配置说明。
 
@@ -111,7 +117,8 @@ Landscape 可以在没有预置配置文件的情况下直接启动。如果你�
 
 - `http://landscape.local:6300` 会自动跳转到 HTTPS
 - `https://landscape.local:6443` 打开 Web UI
-- `https://landscape.local:6443/api/docs` 打开 REST API 文档
+- `https://landscape.local:6443/docs/` 打开 REST API 文档，旧地址 `/api/docs` 会跳转到这里。
+- 下载当前服务的 OpenAPI 文档（[JSON](https://landscape.local:6443/api/openapi.json) 或 [YAML](https://landscape.local:6443/api/openapi.yaml)），可用于自定义文档展示或生成客户端。
 
 ## systemd 服务
 

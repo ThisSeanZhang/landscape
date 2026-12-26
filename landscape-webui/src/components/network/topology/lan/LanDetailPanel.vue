@@ -12,7 +12,7 @@ import LanRoutingState from "./LanRoutingState.vue";
 import LanServices from "./LanServices.vue";
 import IfaceManagement from "../../iface/IfaceManagement.vue";
 import IfaceStatus from "./IfaceStatus.vue";
-import type { NetDev } from "@/lib/network/dev";
+import { isContainerBridge, type NetDev } from "@/lib/network/dev";
 import type { VirtualBridgeEntry } from "@/lib/network/physical_topology";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 
@@ -268,7 +268,7 @@ function setType(type: string) {
           v-if="manualIface || original"
           v-model:value="active.mode.iface_name"
           :disabled="!!original"
-          placeholder="eth0 / docker0"
+          placeholder="eth0 / docker0 / br-ld0"
           :input-props="{ 'aria-label': t('lan.linked_iface') }"
         />
         <n-select
@@ -286,6 +286,12 @@ function setType(type: string) {
           depth="3"
         >
           {{ t("lan.docker_hint") }}
+        </n-text>
+        <n-text
+          v-else-if="!original && isContainerBridge(active.mode.iface_name)"
+          depth="3"
+        >
+          {{ t("lan.container_bridge_hint") }}
         </n-text>
       </div>
       <template v-else>
@@ -386,7 +392,9 @@ function setType(type: string) {
           t(
             bridge.dev.name === "docker0"
               ? "topology.physical.docker_managed"
-              : "topology.physical.external_bridge",
+              : isContainerBridge(bridge.dev.name)
+                ? "topology.physical.container_managed"
+                : "topology.physical.external_bridge",
           )
         }}
       </n-text>

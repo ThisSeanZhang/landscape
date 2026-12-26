@@ -80,4 +80,8 @@ pub enum LanNetworkConfigError {
     #[error("LAN network '{id}' already has a {kind} configuration")]
     #[api_error(id = "lan_network.service_exists", status = 409)]
     ServiceExists { id: uuid::Uuid, kind: String },
+
+    #[error("LAN network '{id}' is managed by a container network")]
+    #[api_error(id = "lan_network.managed_by_container", status = 409)]
+    ManagedByContainer { id: uuid::Uuid },
 }
