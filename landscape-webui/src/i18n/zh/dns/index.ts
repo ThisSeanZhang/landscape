@@ -12,8 +12,11 @@ export default {
     catch_all_alert_title: "兜底规则（匹配全部未命中域名）",
     catch_all_alert_desc:
       "此规则匹配前面所有规则未命中的域名。如需为特定域名单独分流，请保持此兜底规则不变，改为点击“增加规则”新建一条优先级数值更小的规则。",
-    catch_all_priority_warning:
-      "当前优先级（{index}）小于或等于本流中其他启用规则，保存后将遮蔽后续规则。建议将兜底规则优先级设为较大数值（例如 10000）。",
+    priority_tie:
+      "已有启用的规则使用优先级 {index}。保存时分配的 UUID 将决定同优先级规则的匹配顺序，可能影响匹配结果。",
+    shadowed: "已有兜底规则排在这条规则之前。优先级相同时按 UUID 升序匹配。",
+    shadows_others:
+      "这条兜底规则会先于部分启用的规则匹配。要让它最后生效，请设置比其他规则更大的优先级数值。",
     source_rules_title: "处理域名匹配规则（规则不分先后）",
     err_upstream_required: "请选择 DNS 上游",
     err_sources_required:
@@ -39,8 +42,8 @@ export default {
     add_regex: "+正则匹配",
     add_source_rule: "增加一条规则来源",
     select_match_type: "选择匹配方式",
-    duplicate_priority_warning:
-      "**优先级** 值不能为 -1, 且不能重复, 否则将会覆盖规则",
+    invalid_priority:
+      "请填写优先级，不能为 -1。优先级相同时按规则 UUID 升序匹配。",
     source_style_full: "精确匹配",
     source_style_domain: "域名匹配",
     source_style_regex: "正则匹配",
@@ -144,7 +147,7 @@ export default {
     no_match_rules: "匹配所有域名",
     catch_all_badge: "兜底",
     shadowed_warning:
-      "此规则被优先级数值更小的启用中兜底规则遮蔽，运行时不会生效。",
+      "排在前面的兜底规则会先匹配剩余域名。优先级相同时按规则 UUID 升序匹配。",
     confirm_delete_last_catch_all:
       "这是当前流唯一启用中的兜底 DNS 规则。删除后，未匹配其他规则的域名将返回空记录（NODATA）。确定要删除吗？",
   },

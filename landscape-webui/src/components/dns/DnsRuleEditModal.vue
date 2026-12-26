@@ -17,7 +17,7 @@ import {
   isCatchAllDnsRule,
   resolveDnsRuleMatchMode,
   validateDnsRuleSource,
-  willCatchAllShadowOtherRules,
+  getDnsRuleOrderWarning,
   type CatchAllSaveWarningReason,
   type DnsRuleMatchMode,
   type DnsRuleValidationError,
@@ -106,18 +106,14 @@ const filter_options = computed(() => [
   },
 ]);
 
-const willShadowOtherRules = computed(() =>
-  willCatchAllShadowOtherRules(
-    rule.value,
-    matchMode.value,
-    currentFlowRules.value,
-  ),
+const orderWarning = computed(() =>
+  getDnsRuleOrderWarning(rule.value, matchMode.value, currentFlowRules.value),
 );
 
 function validationMessage(error: DnsRuleValidationError): string {
   switch (error) {
     case "invalid_priority":
-      return t("dns.rule_edit.duplicate_priority_warning");
+      return t("dns.rule_edit.invalid_priority");
     case "missing_upstream":
       return t("dns.rule_edit.err_upstream_required");
     case "empty_sources":
@@ -369,18 +365,17 @@ async function append_import_rules() {
         </n-form-item-gi>
       </n-grid>
 
-      <n-flex v-if="matchMode === 'catch_all'" vertical :size="10">
-        <n-alert type="info" :title="t('dns.rule_edit.catch_all_alert_title')">
-          {{ t("dns.rule_edit.catch_all_alert_desc") }}
-        </n-alert>
-        <n-alert v-if="willShadowOtherRules" type="warning">
-          {{
-            t("dns.rule_edit.catch_all_priority_warning", {
-              index: rule.index,
-            })
-          }}
-        </n-alert>
-      </n-flex>
+      <n-alert v-if="orderWarning" type="warning">
+        {{ t(`dns.rule_edit.${orderWarning}`, { index: rule.index }) }}
+      </n-alert>
+
+      <n-alert
+        v-if="matchMode === 'catch_all'"
+        type="info"
+        :title="t('dns.rule_edit.catch_all_alert_title')"
+      >
+        {{ t("dns.rule_edit.catch_all_alert_desc") }}
+      </n-alert>
 
       <n-form-item
         v-else

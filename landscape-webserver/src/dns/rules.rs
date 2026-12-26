@@ -45,8 +45,12 @@ async fn get_flow_dns_rules(
     Path(id): Path<FlowId>,
 ) -> LandscapeApiResult<Vec<DNSRuleConfig>> {
     let mut result = state.managed.dns_rule_service.list_flow_configs(id).await?;
-    result.sort_by_key(|a| a.index);
+    sort_flow_dns_rules(&mut result);
     LandscapeApiResp::success(result)
+}
+
+fn sort_flow_dns_rules(rules: &mut [DNSRuleConfig]) {
+    rules.sort_by_key(|rule| (rule.index, rule.id));
 }
 
 #[utoipa::path(
@@ -135,4 +139,24 @@ async fn del_dns_rules(
 ) -> LandscapeApiResult<()> {
     state.managed.dns_rule_service.delete_or_err(id).await?;
     LandscapeApiResp::success(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn flow_rules_use_uuid_to_break_priority_ties() {
+        let rule = |index: u32, id: u128| -> DNSRuleConfig {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::from_u128(id), "index": index, "name": "test",
+                "enable": true, "upstream_id": Uuid::nil()
+            }))
+            .unwrap()
+        };
+        let mut rules = [rule(10000, 2), rule(10000, 1), rule(1, 3)];
+        sort_flow_dns_rules(&mut rules);
+        assert_eq!(rules.map(|r| r.id.as_u128()), [3, 1, 2]);
+    }
 }

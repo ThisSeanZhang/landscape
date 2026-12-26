@@ -1485,6 +1485,160 @@ mod tests {
         assert!(snapshot.cache.get(&(Arc::from("b.example."), RecordType::A)).await.is_none());
     }
 
+    async fn cache_answer_for_winner(
+        handler: &DnsRequestHandler,
+        name: &str,
+        ip: Ipv4Addr,
+    ) -> Uuid {
+        let snapshot = handler.snapshot.load_full();
+        let hit = snapshot.resolve_engine.find_match(&ParsedDomain::new(name).unwrap()).unwrap();
+        handler
+            .insert(
+                name,
+                RecordType::A,
+                vec![sample_a_record(name, 60, ip)],
+                ResponseCode::NoError,
+                hit.mark(),
+                hit.filter_mode(),
+                Some(hit.get_config_id()),
+                Some(hit.order()),
+            )
+            .await;
+        hit.get_config_id()
+    }
+
+    #[tokio::test]
+    async fn duplicate_index_reload_refreshes_marks_and_discards_a_displaced_winner() {
+        use crate::server::EngineBuilder;
+        use landscape_common::domain::{
+            dns::rule::{DNSRuleConfig, RuleSource},
+            flow::{FlowMarkInfo, QosClass, mark::FlowMarkAction},
+        };
+        use landscape_core::geo_cache::{
+            GeoCacheDatabase, SiteCacheRepository, SiteMatcherRegistry,
+        };
+
+        let repo = SiteCacheRepository::new(GeoCacheDatabase::site_mem().await);
+        let builder = EngineBuilder::new(Arc::new(SiteMatcherRegistry::new(repo)));
+        let upstream = DnsUpstreamConfig::default();
+        let rule = |id, name: &str, action, filter, qos| DNSRuleConfig {
+            id: Uuid::from_u128(id),
+            name: name.to_owned(),
+            index: 10000,
+            enable: true,
+            filter,
+            upstream_id: upstream.id,
+            mark: FlowMark::new(action, 0, false),
+            qos: Some(qos),
+            source: vec![RuleSource::Config(DomainConfig {
+                match_type: DomainMatchType::Full,
+                value: name.to_owned(),
+            })],
+            flow_id: 1,
+            update_at: 0.0,
+        };
+        let mut a =
+            rule(1, "a.example", FlowMarkAction::Direct, FilterResult::OnlyIPv4, QosClass::Voice);
+        let b = rule(2, "b.example", FlowMarkAction::Drop, FilterResult::Unfilter, QosClass::Bulk);
+        let build = |rules| builder.build_flow(1, rules, vec![], vec![], vec![upstream.clone()]);
+        let (redirect, resolve, _) = build(vec![a.clone(), b.clone()]).await;
+        let sink = Arc::new(RecordingSink::default());
+        let handler = DnsRequestHandler::from_engines(
+            redirect,
+            resolve,
+            HandlerDeps {
+                runtime_config: shared_cache_runtime_config(5),
+                flow_id: 1,
+                metric_reporter: Default::default(),
+                local_resolver: test_local_resolver(),
+                sink: sink.clone(),
+            },
+        );
+        let entries = [
+            ("a.example.", Ipv4Addr::new(192, 0, 2, 1), &a),
+            ("b.example.", Ipv4Addr::new(192, 0, 2, 2), &b),
+        ];
+        for (name, ip, rule) in entries {
+            assert_eq!(cache_answer_for_winner(&handler, name, ip).await, rule.id);
+        }
+        sink.0.lock().unwrap().clear();
+        let (_, next, _) = build(vec![b.clone(), a.clone()]).await;
+        handler.renew_dns_rules(next).await;
+        let snapshot = handler.snapshot.load_full();
+        let mut marks = sink.0.lock().unwrap().clone();
+        marks.sort_by_key(|m| m.ip);
+        let expected = entries.map(|(_, ip, rule)| FlowMarkInfo {
+            ip: ip.into(),
+            mark: rule.mark.into(),
+            priority: 10000,
+            qos: rule.qos.unwrap().minor(),
+        });
+        assert_eq!(marks, expected);
+        for (name, _, rule) in entries {
+            let item = snapshot.cache.get(&(Arc::from(name), RecordType::A)).await.unwrap();
+            assert_eq!(item.matched_rule_id, Some(rule.id));
+            assert_eq!(item.filter, rule.filter);
+        }
+
+        // Both rules now match b.example. The smaller UUID wins, so the old
+        // answer and its Drop mark must disappear together.
+        a.source.extend(b.source.clone());
+        let (_, next, _) = build(vec![b, a.clone()]).await;
+        handler.renew_dns_rules(next).await;
+        let snapshot = handler.snapshot.load_full();
+        assert_eq!(
+            snapshot.resolve_engine.find_match_normalized("b.example").unwrap().get_config_id(),
+            a.id
+        );
+        assert!(snapshot.cache.get(&(Arc::from("b.example."), RecordType::A)).await.is_none());
+        assert_eq!(*sink.0.lock().unwrap(), expected[..1]);
+    }
+
+    #[tokio::test]
+    async fn duplicate_index_catch_all_and_conditional_follow_uuid_order() {
+        use landscape_common::domain::flow::mark::FlowMarkAction;
+
+        for (conditional_id, catch_all_id) in [(1, 2), (2, 1)] {
+            let conditional = DNSRuntimeRule {
+                id: Uuid::from_u128(conditional_id),
+                index: 10000,
+                enable: true,
+                mark: FlowMark::new(FlowMarkAction::Direct, 0, false),
+                ..test_dns_rule(FilterResult::OnlyIPv4, &["a.example"])
+            };
+            let catch_all = DNSRuntimeRule {
+                id: Uuid::from_u128(catch_all_id),
+                index: 10000,
+                enable: true,
+                mark: FlowMark::new(FlowMarkAction::Drop, 0, false),
+                ..test_dns_rule(FilterResult::Unfilter, &[])
+            };
+            let expected =
+                if conditional_id < catch_all_id { conditional.mark } else { catch_all.mark };
+            let sink = Arc::new(RecordingSink::default());
+            let handler = handler_with_pool(
+                ChainDnsServerInitInfo {
+                    dns_rules: vec![catch_all.clone(), conditional],
+                    ..Default::default()
+                },
+                &Arc::new(ResolvePool::default()),
+                sink.clone(),
+            );
+            let winner = cache_answer_for_winner(&handler, "a.example.", Ipv4Addr::LOCALHOST).await;
+            assert_eq!(winner, Uuid::from_u128(1));
+            assert_eq!(sink.0.lock().unwrap()[0].mark, u32::from(expected));
+            let snapshot = handler.snapshot.load_full();
+            assert_eq!(
+                snapshot
+                    .resolve_engine
+                    .find_match_normalized("other.example")
+                    .unwrap()
+                    .get_config_id(),
+                catch_all.id
+            );
+        }
+    }
+
     #[tokio::test]
     async fn higher_priority_rule_takes_effect_on_a_previously_cached_name() {
         let pool = Arc::new(ResolvePool::default());

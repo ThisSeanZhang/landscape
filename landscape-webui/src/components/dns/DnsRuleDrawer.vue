@@ -10,7 +10,7 @@ import {
   copy_context_to_clipboard,
   read_context_from_clipboard,
 } from "@/lib/common";
-import { analyzeFlowDnsRules } from "@/lib/dns/rules";
+import { analyzeFlowDnsRules, compareDnsRules } from "@/lib/dns/rules";
 import { useMessage } from "naive-ui";
 import { DnsLookupIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
@@ -30,7 +30,7 @@ const rules = ref<DNSRuleConfig[]>([]);
 async function read_rules() {
   rule_loading_spin.value = true;
   try {
-    rules.value = await getFlowDnsRules(props.flow_id);
+    rules.value = (await getFlowDnsRules(props.flow_id)).sort(compareDnsRules);
   } finally {
     rule_loading_spin.value = false;
   }
