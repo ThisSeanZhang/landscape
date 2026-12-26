@@ -2,6 +2,8 @@ export default {
   "container.runtime_unavailable": "容器运行时不可用",
   "container.platform_unsupported": "不支持该容器平台",
   "container.invalid_config": "容器配置无效",
+  "container.mount_source_symlink":
+    "挂载源「{path}」包含符号链接，请改用宿主机上的实际路径{hint}",
   "container.not_found": "容器不存在",
   "container.create_failed": "创建容器失败",
   "container.start_failed": "启动容器失败",

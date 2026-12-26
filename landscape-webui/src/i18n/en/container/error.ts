@@ -2,6 +2,8 @@ export default {
   "container.runtime_unavailable": "Container runtime is not available",
   "container.platform_unsupported": "Container platform is not supported",
   "container.invalid_config": "Invalid container configuration",
+  "container.mount_source_symlink":
+    "Mount source '{path}' contains a symbolic link. Use a canonical host path{hint}",
   "container.not_found": "Container not found",
   "container.create_failed": "Failed to create container",
   "container.start_failed": "Failed to start container",

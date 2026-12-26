@@ -14,6 +14,9 @@ pub enum ContainerError {
     #[error("unsupported: {0}")]
     Unsupported(String),
 
+    #[error("mount source '{path}' contains a symbolic link. Use a canonical host path{hint}")]
+    MountSourceSymlink { path: String, hint: String },
+
     #[error("user not found: {0}")]
     UserNotFound(String),
 

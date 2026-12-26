@@ -1458,12 +1458,20 @@ impl ImageStore {
             cancellable(cancel, client.pull_blob_stream(reference, layer)).await?.map_err(|e| {
                 use oci_client::errors::{OciDistributionError as Error, OciErrorCode};
                 let retry = match &e {
-                    Error::ServerError { code, .. } => matches!(code, 408 | 429 | 500..=599),
+                    // A mirror can have the manifest before all of its blobs.
+                    // Some registries send a plain 404 instead of an OCI envelope.
+                    Error::ServerError { code, .. } => matches!(code, 404 | 408 | 429 | 500..=599),
                     Error::RequestError(err) => {
                         err.is_timeout() || err.is_connect() || err.is_request() || err.is_body()
                     }
                     Error::RegistryError { envelope, .. } => {
-                        envelope.errors.iter().any(|err| err.code == OciErrorCode::Toomanyrequests)
+                        !envelope.errors.is_empty()
+                            && envelope.errors.iter().all(|err| {
+                                matches!(
+                                    err.code,
+                                    OciErrorCode::BlobUnknown | OciErrorCode::Toomanyrequests
+                                )
+                            })
                     }
                     _ => false,
                 };
@@ -2620,6 +2628,15 @@ mod tests {
                         let _ = sock.write_all(&body).await;
                     } else if let Some((_, digest)) = path.split_once("/blobs/") {
                         let body = { state.lock().unwrap().blobs.get(digest).cloned() };
+                        if body.as_deref() == Some(b"blob_unknown") {
+                            let body = r#"{"errors":[{"code":"BLOB_UNKNOWN","message":"blob unknown to registry"}]}"#;
+                            let response = format!(
+                                "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = sock.write_all(response.as_bytes()).await;
+                            return;
+                        }
                         if body.as_deref() == Some(b"unavailable") {
                             let _=sock.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                             return;
@@ -2813,6 +2830,52 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn missing_mirror_layer_retries_only_the_same_manifest() {
+        for (response, changed) in [(Some("blob_unknown"), false), (None, false), (None, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let store = ImageStore::new(root.path());
+            store.xattr_verified.store(true, std::sync::atomic::Ordering::Release);
+            let image = || build_mock_image(&[("hello", b"world")]);
+            let mut partial = image();
+            partial.blobs.retain(|_, blob| {
+                if !blob.starts_with(&[31, 139]) {
+                    return true;
+                }
+                if let Some(body) = response {
+                    *blob = body.as_bytes().to_vec();
+                    return true;
+                }
+                false
+            });
+            let upstream_image =
+                if changed { build_mock_image(&[("hello", b"new")]) } else { image() };
+            let (mirror, _, _, mirror_task) = spawn_mock_registry(partial, None).await;
+            let (upstream, _, hits, upstream_task) =
+                spawn_mock_registry(upstream_image, None).await;
+            let target = |addr, is_mirror| super::PullTarget {
+                use_http: true,
+                is_mirror,
+                ..super::PullTarget::direct(format!("{addr}/team/app:latest"))
+            };
+            let options = super::PullOptions {
+                targets: vec![target(mirror, true), target(upstream, false)],
+                ..Default::default()
+            };
+            let reference = "registry.example.com/team/app";
+            let result = store.pull_with_options(reference, options, |_, _, _| {}).await;
+            mirror_task.abort();
+            upstream_task.abort();
+            if changed {
+                assert!(result.unwrap_err().to_string().contains("manifest digest changed"));
+                assert!(store.digest_for_reference(reference).is_none());
+            } else {
+                assert_eq!(result.unwrap().manifest_digest, image().manifest_digest);
+                assert!(hits.load(std::sync::atomic::Ordering::Relaxed) > 0);
+            }
+        }
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@
 //!   `mount`, or `whiteout`), enabling a `changes_only` diff view.
 //! - Symlinks inside container layers are resolved strictly against the
 //!   container's virtual root (never host `/`), and every regular-file open
-//!   uses `openat2(2)` with `RESOLVE_BENEATH`/`RESOLVE_IN_ROOT` +
+//!   uses `openat2(2)` with `RESOLVE_BENEATH` +
 //!   `RESOLVE_NO_MAGICLINKS` + `O_NONBLOCK` to prevent TOCTOU escapes and
 //!   FIFO/device blocking.
 
@@ -377,9 +377,42 @@ fn open_layer_regular_file(layer_root: &Path, rel: &Path) -> ContainerResult<(Fi
     verify_regular_fd(fd)
 }
 
-/// Safely open a regular file inside a bind-mounted host directory, confining
-/// symlink resolution strictly inside `mount.source` and verifying mount-root
-/// policy.
+/// Expand just the first symlink, so the caller can reselect the most
+/// specific mount before looking up the rest of the path.
+fn expand_mount_link(mount: &ContainerMountPoint, rel: &Path) -> ContainerResult<Option<PathBuf>> {
+    if rel.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let mut dir = verified_mount_fd(mount, OFlag::O_PATH | OFlag::O_DIRECTORY)?;
+    let mut parent = mount.target.clone();
+    let mut parts = rel.components();
+    while let Some(part) = parts.next() {
+        let fd = match open_beneath_opath(&dir, part.as_os_str()) {
+            Ok(fd) => fd,
+            // A missing directory may still have synthetic mount children.
+            Err(Errno::ENOENT) => return Ok(None),
+            Err(e) => return Err(io_errno(e)),
+        };
+        if stat_is_symlink(&fstat(&fd).map_err(io_errno)?) {
+            let link = readlink_opath_fd(&fd)?;
+            let combined = parent.join(link).join(parts.as_path());
+            let target =
+                normalize_container_path(combined.to_str().ok_or_else(|| {
+                    ContainerError::Unsupported("non-UTF-8 mount symlink".into())
+                })?)?;
+            if !target.starts_with(&mount.target) {
+                return Err(ContainerError::Unsupported("symlink leaves bind mount".into()));
+            }
+            return Ok(Some(target));
+        }
+        parent.push(part);
+        dir = fd;
+    }
+    Ok(None)
+}
+
+/// Links have already been resolved against the virtual mount tree.
+/// Reject any new symlinks encountered between resolution and open.
 fn open_mount_regular_file(
     mount: &ContainerMountPoint,
     rel: &Path,
@@ -390,11 +423,7 @@ fn open_mount_regular_file(
         return verify_regular_fd(fd);
     }
     let root_fd = open_mount_root(mount, true)?;
-    let how = OpenHow::new()
-        .flags(OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC)
-        .mode(Mode::empty())
-        .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_MAGICLINKS);
-    let fd = openat2(&root_fd, rel, how).map_err(io_errno)?;
+    let fd = open_beneath_reg_ro(&root_fd, rel.as_os_str()).map_err(io_errno)?;
     verify_regular_fd(fd)
 }
 
@@ -535,7 +564,7 @@ impl ContainerFsView {
 
     /// Resolve a container path against the virtual stacked root, expanding
     /// container-internal symlinks safely without ever escaping to the host.
-    fn resolve_virtual_path(&self, raw_path: &str, follow_final: bool) -> ContainerResult<PathBuf> {
+    fn resolve_virtual_path(&self, raw_path: &str) -> ContainerResult<PathBuf> {
         let mut target = normalize_container_path(raw_path)?;
         let mut hops = 0usize;
 
@@ -546,7 +575,12 @@ impl ContainerFsView {
                     raw_path
                 )));
             }
-            if self.matching_mount(&target).is_some() {
+            if let Some((mount, rel)) = self.matching_mount(&target) {
+                if let Some(expanded) = expand_mount_link(mount, &rel)? {
+                    target = expanded;
+                    hops += 1;
+                    continue;
+                }
                 return Ok(target);
             }
 
@@ -560,17 +594,7 @@ impl ContainerFsView {
 
             let mut prefix = PathBuf::from("/");
             for (idx, comp) in comps.iter().enumerate() {
-                let is_last = idx + 1 == comps.len();
                 prefix.push(comp);
-                if self.matching_mount(&prefix).is_some() {
-                    // Remaining components live inside this bind mount; mount-confined
-                    // openat2 handles symlinks safely inside that mount root.
-                    return Ok(target);
-                }
-
-                if is_last && !follow_final {
-                    break;
-                }
 
                 let rel = relative_from_root(&prefix);
                 for (layer_root, _) in self.layers_top_down() {
@@ -608,7 +632,7 @@ impl ContainerFsView {
         raw_path: &str,
         changes_only: bool,
     ) -> ContainerResult<ContainerFileListResp> {
-        let dir_path = self.resolve_virtual_path(raw_path, true)?;
+        let dir_path = self.resolve_virtual_path(raw_path)?;
         let rel = relative_from_root(&dir_path);
 
         if changes_only {
@@ -859,11 +883,7 @@ impl ContainerFsView {
         let dir_fd = if mount_rel.as_os_str().is_empty() {
             root_fd
         } else {
-            let how = OpenHow::new()
-                .flags(OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
-                .mode(Mode::empty())
-                .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_MAGICLINKS);
-            openat2(&root_fd, mount_rel, how).map_err(io_errno)?
+            open_beneath_dir(&root_fd, mount_rel.as_os_str()).map_err(io_errno)?
         };
         let proc_dir = PathBuf::from(format!("/proc/self/fd/{}", dir_fd.as_raw_fd()));
         let mut entries = Vec::new();
@@ -1022,7 +1042,7 @@ impl ContainerFsView {
         &self,
         raw_path: &str,
     ) -> ContainerResult<(PathBuf, File, u64, ContainerFileOrigin)> {
-        let file_path = self.resolve_virtual_path(raw_path, true)?;
+        let file_path = self.resolve_virtual_path(raw_path)?;
         if let Some((mount, mount_rel)) = self.matching_mount(&file_path) {
             let (file, size) = open_mount_regular_file(mount, &mount_rel)?;
             return Ok((file_path, file, size, ContainerFileOrigin::Mount));
@@ -1236,7 +1256,7 @@ mod tests {
         assert_eq!(mount_file.origin, ContainerFileOrigin::Mount);
         assert_eq!(mount_file.text.as_deref(), Some("port: 8080\n"));
 
-        // Escaping bind mount via symlink must be blocked by RESOLVE_IN_ROOT.
+        // Escaping the bind mount via symlink must be blocked.
         assert!(view.preview_file("/data/mount-escape").is_err());
     }
 
@@ -1310,6 +1330,51 @@ mod tests {
         let listed = view.list_dir("/cfg/sub", false).unwrap();
         let names: Vec<&str> = listed.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["new.txt"]);
+    }
+
+    #[test]
+    fn mount_symlinks_respect_nested_mounts_for_listing_preview_and_download() {
+        use std::io::Read;
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("parent");
+        let child = root.path().join("child");
+        fs::create_dir_all(parent.join("cache")).unwrap();
+        fs::create_dir_all(&child).unwrap();
+        fs::write(parent.join("cache/file"), "parent").unwrap();
+        fs::write(child.join("file"), "child").unwrap();
+        symlink("cache", parent.join("link")).unwrap();
+        symlink("link/file", parent.join("shortcut")).unwrap();
+        symlink("/data/cache/file", parent.join("absolute")).unwrap();
+        symlink("loop", parent.join("loop")).unwrap();
+        let mut view = ContainerFsView {
+            upper_dir: root.path().join("upper"),
+            image_layers: vec![],
+            mounts: vec![
+                ContainerMountPoint {
+                    source: parent,
+                    target: "/data".into(),
+                    policy: MountRootPolicy::StoppedNoFollow,
+                },
+                ContainerMountPoint {
+                    source: child,
+                    target: "/data/cache".into(),
+                    policy: MountRootPolicy::StoppedNoFollow,
+                },
+            ],
+        };
+        assert_eq!(view.preview_file("/data/link/file").unwrap().text.as_deref(), Some("child"));
+        assert_eq!(view.preview_file("/data/absolute").unwrap().text.as_deref(), Some("child"));
+        assert!(view.open_file("/data/loop").is_err());
+        let listing = view.list_dir("/data/link", false).unwrap();
+        assert_eq!(listing.entries[0].size, 5);
+        let mut text = String::new();
+        view.open_file("/data/shortcut").unwrap().file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "child");
+
+        view.mounts[1].policy = MountRootPolicy::UnverifiedFailClosed;
+        assert!(view.list_dir("/data/link", false).is_err());
+        assert!(view.preview_file("/data/shortcut").is_err());
+        assert!(view.open_file("/data/link/file").is_err());
     }
 
     #[test]

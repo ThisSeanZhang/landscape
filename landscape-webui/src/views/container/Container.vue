@@ -132,6 +132,7 @@ const registryFocus = useListFocus(
 function switchTab(tab: typeof activeTab.value) {
   activeTab.value = tab;
   focus.clear();
+  if (tab === "images") void refreshImages();
 }
 const loadingContainers = ref(false);
 const loadingNetworks = ref(false);
@@ -183,12 +184,15 @@ async function refreshNetworks() {
   }
 }
 
+let imageRequest = 0;
 async function refreshImages() {
+  const request = ++imageRequest;
   loadingImages.value = true;
   try {
-    images.value = await list_container_images();
+    const result = await list_container_images();
+    if (request === imageRequest) images.value = result;
   } finally {
-    loadingImages.value = false;
+    if (request === imageRequest) loadingImages.value = false;
   }
 }
 
@@ -317,7 +321,7 @@ async function runContainerAction(
   actionBusy[id] = true;
   try {
     await fn(id);
-    await refreshContainers(true);
+    await handleContainerMutated(true);
   } finally {
     actionBusy[id] = false;
   }
@@ -356,7 +360,6 @@ async function handleDeleteContainer(detail: ContainerDetail) {
     shellStore.closeSession(id);
     await delete_container(id, force);
     message.success(t("container.container.delete_success"));
-    void refreshImages();
   });
 }
 

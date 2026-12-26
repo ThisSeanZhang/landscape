@@ -21,6 +21,10 @@ pub enum ContainerApiError {
     #[api_error(id = "container.invalid_config", status = 400)]
     InvalidConfig,
 
+    #[error("mount source '{path}' contains a symbolic link. Use a canonical host path{hint}")]
+    #[api_error(id = "container.mount_source_symlink", status = 422)]
+    MountSourceSymlink { path: String, hint: String },
+
     #[error("container not found")]
     #[api_error(id = "container.not_found", status = 404)]
     NotFound,

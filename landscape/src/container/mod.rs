@@ -573,6 +573,26 @@ impl LandscapeContainerService {
         let op_lock = self.container_op_lock(container.id);
         let _guard = op_lock.lock().await;
 
+        if !container.config.mounts.is_empty() {
+            let mounts = container.config.mounts.clone();
+            tokio::task::spawn_blocking(move || {
+                mounts
+                    .iter()
+                    .try_for_each(|m| landscape_container::bundle::check_bind_source(&m.source))
+            })
+            .await
+            .map_err(|e| DbError::Internal(e.to_string()))?
+            .map_err(|err| {
+                let api = match err {
+                    landscape_container::ContainerError::MountSourceSymlink { path, hint } => {
+                        ContainerApiError::MountSourceSymlink { path, hint }
+                    }
+                    _ => ContainerApiError::InvalidConfig,
+                };
+                DbError::Validation(api.into())
+            })?;
+        }
+
         if container.ipv4.as_deref().is_some_and(|s| s.trim().is_empty()) {
             container.ipv4 = None;
         }
@@ -2056,6 +2076,33 @@ mod tests {
         let id = item.id;
         service.container_store.write(item, WriteMode::Insert).await.unwrap();
         (home, service, id)
+    }
+
+    #[tokio::test]
+    async fn save_rejects_symlink_mount_sources_before_persisting() {
+        use super::*;
+        use landscape_common::error::LdApiErrorInfo;
+        use landscape_common::system::container::MountSpec;
+
+        let (home, service, id) = service_with_enabled_container().await;
+        let real = home.path().join("run");
+        let alias = home.path().join("alias");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let mut item = service.get_container(id).await.unwrap().container;
+        item.config.mounts.push(MountSpec {
+            source: alias.join("data").display().to_string(),
+            target: "/data".into(),
+            readonly: false,
+            create_source: true,
+        });
+        let err = service.write_container(WriteMode::Update, item.clone()).await.unwrap_err();
+        assert_eq!(err.error_id(), "container.mount_source_symlink");
+        assert!(err.to_public_message().contains(&real.join("data").display().to_string()));
+        assert!(service.get_container(id).await.unwrap().container.config.mounts.is_empty());
+        item.config.mounts[0].source = real.join("data").display().to_string();
+        service.write_container(WriteMode::Update, item).await.unwrap();
+        assert!(!real.join("data").exists(), "saving must not create host directories");
     }
 
     #[tokio::test]

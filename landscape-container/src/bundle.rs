@@ -98,7 +98,8 @@ pub struct BundleOptions {
 pub struct Bundle {
     pub dir: PathBuf,
     pub rootfs: PathBuf,
-    // The shim opens these descriptors via procfs before signalling readiness.
+    // Opened source descriptors captured at bundle build time so runtime can
+    // record their `(st_dev, st_ino)` identities without re-stating by path.
     pub(crate) sources: std::collections::HashMap<PathBuf, std::os::fd::OwnedFd>,
 }
 
@@ -319,31 +320,7 @@ pub fn build_bundle(
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
 
     let result = (|| {
-        use std::os::fd::AsRawFd;
-        let mut sources = std::collections::HashMap::new();
-        let mut pinned = config.clone();
-        for mount in &mut pinned.mounts {
-            let (source, target) = validate_bind_mount(&mount.source, &mount.target)?;
-            let fd = open_bind_source(&source, mount.create_source, nix::fcntl::OFlag::O_PATH)?;
-            mount.source = format!("/proc/{}/fd/{}", std::process::id(), fd.as_raw_fd());
-            if sources.insert(target, fd).is_some() {
-                return Err(ContainerError::Runtime("duplicate mount destination".into()));
-            }
-        }
-
-        // Only the implicit timezone source may follow the system symlink.
-        let timezone = Path::new("/etc/localtime");
-        if pinned.sync_timezone && !sources.contains_key(timezone) && timezone.try_exists()? {
-            let fd = open_bind_source(&timezone.canonicalize()?, false, nix::fcntl::OFlag::O_PATH)?;
-            pinned.mounts.push(landscape_common::system::container::MountSpec {
-                source: format!("/proc/{}/fd/{}", std::process::id(), fd.as_raw_fd()),
-                target: "/etc/localtime".into(),
-                readonly: true,
-                create_source: false,
-            });
-            sources.insert(timezone.to_owned(), fd);
-        }
-        pinned.sync_timezone = false;
+        let (pinned, sources) = prepare_bind_mounts(config)?;
         let rootfs = materialize_rootfs(&image.layers, &dir, config.security.no_new_privileges)?;
 
         // The image's `User` is resolved against the mounted rootfs, so the
@@ -364,6 +341,46 @@ pub fn build_bundle(
             Err(error)
         }
     }
+}
+
+fn prepare_bind_mounts(
+    config: &ContainerConfig,
+) -> ContainerResult<(ContainerConfig, std::collections::HashMap<PathBuf, std::os::fd::OwnedFd>)> {
+    let mut sources = std::collections::HashMap::new();
+    let mut pinned = config.clone();
+    for mount in &mut pinned.mounts {
+        let (source, target) = validate_bind_mount(&mount.source, &mount.target)?;
+        let fd = open_bind_source(&source, mount.create_source, nix::fcntl::OFlag::O_PATH)?;
+        // Write the validated host path instead of `/proc/<pid>/fd/<n>`:
+        // libcontainer runs `open_tree(OPEN_TREE_CLONE)` inside a new mount
+        // namespace, where the kernel rejects cross-mntns procfs fds with EINVAL.
+        mount.source = source
+            .to_str()
+            .ok_or_else(|| ContainerError::Runtime("non-UTF-8 bind mount source".into()))?
+            .to_string();
+        if sources.insert(target, fd).is_some() {
+            return Err(ContainerError::Runtime("duplicate mount destination".into()));
+        }
+    }
+
+    // Only the implicit timezone source may follow the system symlink.
+    let timezone = Path::new("/etc/localtime");
+    if pinned.sync_timezone && !sources.contains_key(timezone) && timezone.try_exists()? {
+        let canon = timezone.canonicalize()?;
+        let fd = open_bind_source(&canon, false, nix::fcntl::OFlag::O_PATH)?;
+        pinned.mounts.push(landscape_common::system::container::MountSpec {
+            source: canon
+                .to_str()
+                .ok_or_else(|| ContainerError::Runtime("non-UTF-8 timezone path".into()))?
+                .to_string(),
+            target: "/etc/localtime".into(),
+            readonly: true,
+            create_source: false,
+        });
+        sources.insert(timezone.to_owned(), fd);
+    }
+    pinned.sync_timezone = false;
+    Ok((pinned, sources))
 }
 
 /// Reject ids that could escape `bundles_root` or corrupt mount options.
@@ -901,6 +918,17 @@ pub fn validate_mount_target(target: &str) -> ContainerResult<PathBuf> {
         .map_err(ContainerError::Runtime)
 }
 
+/// Check existing components without creating directories. Sources can appear
+/// after a config is saved, so bundle creation must still pin and verify them.
+pub fn check_bind_source(source: &str) -> ContainerResult<()> {
+    let path = normalize_absolute_path(source, "source")?;
+    match open_bind_source(&path, false, nix::fcntl::OFlag::O_PATH) {
+        Ok(_) => Ok(()),
+        Err(ContainerError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 pub(crate) fn open_bind_source(
     path: &Path,
     create: bool,
@@ -933,14 +961,19 @@ pub(crate) fn open_bind_source(
                 openat2(&parent, name, how).map_err(io)?
             }
             Err(Errno::ELOOP) => {
-                let hint = std::fs::canonicalize(path)
-                    .ok()
-                    .map(|canon| format!("; use canonical host path '{}'", canon.display()))
-                    .unwrap_or_default();
-                return Err(ContainerError::Unsupported(format!(
-                    "mount source '{}' contains a symbolic link{hint}",
-                    path.display()
-                )));
+                // A create_source destination may not exist yet. Resolve the
+                // symlink prefix for display only, never for opening the mount.
+                let canonical = path.canonicalize().ok().or_else(|| {
+                    let prefix = path.ancestors().nth(components.count())?;
+                    let suffix = path.strip_prefix(prefix).ok()?;
+                    Some(prefix.canonicalize().ok()?.join(suffix))
+                });
+                let hint =
+                    canonical.map(|canon| format!(" ({})", canon.display())).unwrap_or_default();
+                return Err(ContainerError::MountSourceSymlink {
+                    path: path.display().to_string(),
+                    hint,
+                });
             }
             res => res.map_err(io)?,
         };
@@ -1963,6 +1996,69 @@ mod tests {
         let spec = build_spec(&image, &config, &BundleOptions::default(), identity()).unwrap();
         let value = serde_json::to_value(&spec).unwrap();
         assert_eq!(value["process"]["args"], json!(["/usr/bin/env"]));
+    }
+
+    #[test]
+    fn prepared_bind_mounts_use_host_paths_not_procfs_fds() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let config = ContainerConfig {
+            mounts: vec![MountSpec {
+                source: data.display().to_string(),
+                target: "/data".into(),
+                readonly: false,
+                create_source: true,
+            }],
+            sync_timezone: true,
+            ..Default::default()
+        };
+        let (pinned, sources) = super::prepare_bind_mounts(&config).unwrap();
+        assert!(!pinned.sync_timezone);
+        assert!(data.is_dir());
+        let data_mount = pinned.mounts.iter().find(|m| m.target == "/data").unwrap();
+        assert_eq!(data_mount.source, data.display().to_string());
+        assert!(!data_mount.source.starts_with("/proc/"));
+        assert!(sources.contains_key(Path::new("/data")));
+
+        if Path::new("/etc/localtime").exists() {
+            let tz_mount = pinned.mounts.iter().find(|m| m.target == "/etc/localtime").unwrap();
+            assert!(!tz_mount.source.starts_with("/proc/"));
+            assert_eq!(
+                Path::new(&tz_mount.source),
+                Path::new("/etc/localtime").canonicalize().unwrap()
+            );
+            assert!(sources.contains_key(Path::new("/etc/localtime")));
+        }
+    }
+
+    #[test]
+    fn legacy_mount_reports_real_path_without_following_it_at_startup() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("run");
+        let alias = root.path().join("alias");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let config = ContainerConfig {
+            mounts: vec![MountSpec {
+                source: alias.join("app").display().to_string(),
+                target: "/data".into(),
+                readonly: false,
+                create_source: true,
+            }],
+            ..Default::default()
+        };
+        let result = super::build_bundle(
+            root.path(),
+            "demo",
+            &fake_image(),
+            &config,
+            &BundleOptions::default(),
+        );
+        let Err(crate::ContainerError::MountSourceSymlink { hint, .. }) = result else {
+            panic!("expected an actionable mount error before overlay setup");
+        };
+        assert!(hint.contains(&real.join("app").display().to_string()));
+        assert!(!real.join("app").exists());
     }
 
     #[test]
