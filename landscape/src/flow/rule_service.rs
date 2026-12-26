@@ -1,10 +1,12 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use super::dst_ip_rule_service::{DstIpRuleService, RETRY_INITIAL, RETRY_MAX};
 use landscape_common::{
     concurrency::{spawn_task, task_label},
     database::controller::{ConfigStoreController, ConfigStoreFlowController},
     database::store::{Change, ConfigStore},
-    domain::flow::{config::FlowConfig, dataplane::FlowRuleDataplane},
+    domain::flow::config::FlowConfig,
     domain::wan::link::WanLinkHealthState,
     event::dns::DnsEvent,
     event::hub::{EnrolledDeviceEventReader, WanChangeEvent, WanChangeEventReader},
@@ -12,7 +14,8 @@ use landscape_common::{
 use landscape_database::{
     flow_rule::repository::FlowConfigRepository, provider::LandscapeDBServiceProvider,
 };
-use tokio::sync::{broadcast::error::RecvError, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, broadcast::error::RecvError, mpsc};
+use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::sys_service::route::IpRouteService;
@@ -22,7 +25,22 @@ pub struct FlowRuleService {
     store: FlowConfigRepository,
     dns_events_tx: mpsc::Sender<DnsEvent>,
     route_service: IpRouteService,
-    dataplane: Arc<dyn FlowRuleDataplane>,
+    dst_ip_rules: DstIpRuleService,
+    sync: Arc<AsyncMutex<FlowSync>>,
+}
+
+#[derive(Default)]
+struct FlowSync {
+    // Keep affected IDs until we can check their current owners in the DB.
+    wan_ids: BTreeSet<u32>,
+    retry: Option<AbortHandle>,
+}
+
+fn coalesce_wan_configs(configs: &mut Vec<FlowConfig>) {
+    // Legacy UUIDs can share a selector. Keep one enabled owner, or one
+    // clear if all are disabled. UUID breaks ties independently of DB order.
+    configs.sort_unstable_by_key(|config| (config.flow_id, !config.enable, config.id));
+    configs.dedup_by_key(|config| config.flow_id);
 }
 
 impl FlowRuleService {
@@ -32,10 +50,16 @@ impl FlowRuleService {
         route_service: IpRouteService,
         device_reader: EnrolledDeviceEventReader,
         mut wan_changes: WanChangeEventReader,
-        dataplane: Arc<dyn FlowRuleDataplane>,
+        dst_ip_rules: DstIpRuleService,
     ) -> Self {
         let store = store_provider.flow_rule_store();
-        let result = Self { store, dns_events_tx, route_service, dataplane };
+        let result = Self {
+            store,
+            dns_events_tx,
+            route_service,
+            dst_ip_rules,
+            sync: Arc::default(),
+        };
         // Readers are subscribed before the initial sync. Changes during the
         // sync trigger a redundant, idempotent refresh.
         result.refresh_flow_matches().await;
@@ -75,24 +99,91 @@ impl FlowRuleService {
     }
 
     pub async fn refresh_flow_matches(&self) {
-        let runtime_configs = match self.store.list_runtime_configs().await {
-            Ok(runtime_configs) => runtime_configs,
-            Err(error) => {
-                tracing::error!("failed to load flow runtime configs: {error:?}");
-                return;
-            }
-        };
+        self.reconcile_flows(BTreeSet::new()).await;
+    }
 
-        self.dataplane.sync_flow_matches(&runtime_configs);
+    async fn reconcile_flows(&self, wan_ids: BTreeSet<u32>) {
+        // Serialize from before the DB snapshot through the last map write.
+        // A successful foreground pass supersedes any outstanding retry.
+        let mut sync = self.sync.lock().await;
+        sync.wan_ids.extend(wan_ids);
+        if let Err(error) = self.try_reconcile_flows(&mut sync).await {
+            tracing::error!(%error, "failed to reconcile flows, retrying");
+            sync.retry.get_or_insert_with(|| self.retry_flows());
+        } else if let Some(retry) = sync.retry.take() {
+            retry.abort();
+        }
+    }
+
+    fn retry_flows(&self) -> AbortHandle {
+        let service = self.clone();
+        spawn_task(task_label::task::FLOW_RULE_OBSERVER, async move {
+            let mut delay = RETRY_INITIAL;
+            loop {
+                tokio::time::sleep(delay).await;
+                let mut sync = service.sync.lock().await;
+                match service.try_reconcile_flows(&mut sync).await {
+                    Ok(()) => {
+                        sync.retry = None;
+                        return;
+                    }
+                    Err(error) => {
+                        delay = (delay * 2).min(RETRY_MAX);
+                        tracing::warn!(%error, ?delay, "retrying flow reconciliation");
+                    }
+                }
+            }
+        })
+        .abort_handle()
+    }
+
+    async fn try_reconcile_flows(&self, sync: &mut FlowSync) -> anyhow::Result<()> {
+        let matches = self.try_refresh_flow_matches().await;
+        if let Some(&id) = sync.wan_ids.first() {
+            // A deletion can finish building marks after a replacement already
+            // published. Never clear its selectors based on that old event.
+            let mut configs = if sync.wan_ids.len() == 1 {
+                self.list_flow_configs(id).await?
+            } else {
+                let mut configs = self.store.list().await?;
+                configs.retain(|config| sync.wan_ids.contains(&config.flow_id));
+                configs
+            };
+            coalesce_wan_configs(&mut configs);
+            if !configs.is_empty() {
+                self.route_service.sync_flow_wan_targets(&configs).await;
+                for config in configs {
+                    sync.wan_ids.remove(&config.flow_id);
+                }
+            }
+            for &id in &sync.wan_ids {
+                self.route_service.clear_flow_wan_targets(id).await;
+            }
+            sync.wan_ids.clear();
+        }
+        matches
+    }
+
+    async fn try_refresh_flow_matches(&self) -> anyhow::Result<()> {
+        let mut runtime_configs = self.store.list_runtime_configs().await?;
+        // Reuse must not expose the previous owner's marks if the first
+        // replacement also failed. Device observer syncs obey the same guard.
+        runtime_configs.retain(|config| !self.dst_ip_rules.cleanup_pending(config.flow_id));
+        self.dst_ip_rules
+            .dataplane
+            .try_sync_flow_matches(&runtime_configs)
+            .map_err(anyhow::Error::msg)
     }
 
     /// Recompute every flow's WAN target selectors from the current store
     /// contents against the route service's WAN state.
     async fn sync_all_flow_wan_targets(&self) {
-        let configs = self.store.list().await.unwrap_or_else(|error| {
+        let _sync = self.sync.lock().await;
+        let mut configs = self.store.list().await.unwrap_or_else(|error| {
             tracing::error!("failed to load flow configs for wan target sync: {error:?}");
             Vec::new()
         });
+        coalesce_wan_configs(&mut configs);
         self.route_service.sync_flow_wan_targets(&configs).await;
     }
 }
@@ -114,19 +205,47 @@ impl ConfigStoreController for FlowRuleService {
     }
 
     async fn notify_changed(&self, changes: Vec<Change<Self::Config>>) {
-        self.refresh_flow_matches().await;
-        let configs: Vec<FlowConfig> = changes.into_iter().map(|change| change.new).collect();
-        self.route_service.sync_flow_wan_targets(&configs).await;
+        // A newly assigned ID may still have a failed cleanup pending. Replace
+        // its IP and L4 state before exposing the new flow's entry matches.
+        let assigned: BTreeSet<_> = changes
+            .iter()
+            .filter_map(|change| {
+                let id = change.new.flow_id;
+                change.old.as_ref().is_none_or(|old| old.flow_id != id).then_some(id)
+            })
+            .collect();
+        let wan_ids = changes.into_iter().map(|change| change.new.flow_id).collect();
+        let updates = self.dst_ip_rules.begin_reused_flows(assigned);
+        let service = self.clone();
+        spawn_task(task_label::task::FLOW_RULE_OBSERVER, async move {
+            service.dst_ip_rules.refresh_updates(updates).await;
+            service.reconcile_flows(wan_ids).await;
+        })
+        .await
+        .expect("flow update task failed");
     }
 
     async fn notify_deleted(&self, old: Self::Config) {
         let flow_id = old.flow_id;
-        self.refresh_flow_matches().await;
-        self.route_service.clear_flow_wan_targets(flow_id).await;
-        let _ = self.dns_events_tx.send(DnsEvent::RulesChanged { flow_id: Some(flow_id) }).await;
-        self.dataplane.set_dst_ip_marks(flow_id, vec![]);
-        self.dataplane.set_dst_port_marks(flow_id, vec![]);
-        self.dataplane.invalidate_lan_cache();
+        // Register the pending cleanup before yielding. The task owns both
+        // the publication and the waiter even if the request is cancelled.
+        let (update, ready) = self.dst_ip_rules.begin_cleanup(flow_id);
+        let service = self.clone();
+        spawn_task(task_label::task::FLOW_RULE_OBSERVER, async move {
+            if !service.dst_ip_rules.refresh_updates([(flow_id, update)]).await {
+                let observer = service.clone();
+                spawn_task(task_label::task::FLOW_RULE_OBSERVER, async move {
+                    if ready.await.is_ok() {
+                        observer.refresh_flow_matches().await;
+                    }
+                });
+            }
+            service.reconcile_flows(BTreeSet::from([flow_id])).await;
+            let _ =
+                service.dns_events_tx.send(DnsEvent::RulesChanged { flow_id: Some(flow_id) }).await;
+        })
+        .await
+        .expect("flow deletion task failed");
     }
 }
 
@@ -145,7 +264,7 @@ mod tests {
     use landscape_common::domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState};
     use landscape_common::route::dataplane::RouteTableDataplane;
     use landscape_common::route::{
-        LanRouteInfo, RouteTargetInfo, WanRouteTarget,
+        LanRouteInfo, RouteOwner, RouteTargetInfo, WanRouteTarget,
         dataplane::{PublishError, PublishOutcome, WanTargetBatch, WanTargetCandidate},
     };
     use landscape_database::provider::LandscapeDBServiceProvider;
@@ -153,14 +272,20 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::flow::dst_ip_rule_service::tests::{RecordingDataplane, flow};
 
     #[derive(Default)]
     struct RecordingRouteDataplane {
+        batches: Mutex<Vec<WanTargetBatch>>,
         slots_v4: Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
         slots_v6: Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
     }
 
     impl RecordingRouteDataplane {
+        fn take_batches(&self) -> Vec<WanTargetBatch> {
+            std::mem::take(&mut *self.batches.lock().unwrap())
+        }
+
         fn target_ifaces_v4(&self, flow_id: FlowId) -> Vec<(u32, u32)> {
             self.slots_v4
                 .lock()
@@ -188,6 +313,7 @@ mod tests {
             &self,
             batch: &WanTargetBatch,
         ) -> Result<PublishOutcome, PublishError> {
+            self.batches.lock().unwrap().push(batch.clone());
             for (updates, slots) in [(&batch.v4, &self.slots_v4), (&batch.v6, &self.slots_v6)] {
                 let mut slots = slots.lock().unwrap();
                 for update in updates {
@@ -231,6 +357,88 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("condition not satisfied in time");
+    }
+
+    async fn setup_wan_flows()
+    -> (FlowRuleService, Arc<RecordingRouteDataplane>, Arc<RecordingDataplane>) {
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let routes = Arc::new(RecordingRouteDataplane::default());
+        let route_service = IpRouteService::new(routes.clone());
+        let owner = RouteOwner::Netns("replacement".into());
+        let (v4, v6) = RouteTargetInfo::new_docker(42, "veth42");
+        route_service.insert_ipv4_wan_route(&owner, WanRouteTarget::netns(v4)).await;
+        route_service.insert_ipv6_wan_route(&owner, WanRouteTarget::netns(v6)).await;
+        let marks = Arc::new(RecordingDataplane::default());
+        let dst = DstIpRuleService::new_for_test(&db, marks.clone()).await;
+        let events = landscape_common::event::hub::EventHub::new().spawn();
+        let flows = FlowRuleService::new(
+            db,
+            mpsc::channel(1).0,
+            route_service,
+            events.subscribe_device(),
+            events.subscribe_wan_changes(),
+            dst,
+        )
+        .await;
+        (flows, routes, marks)
+    }
+
+    fn flow_with_wan_target() -> FlowConfig {
+        let mut config = flow();
+        config.flow_targets.push(WeightedFlowTarget::new(
+            FlowTarget::Netns { container_name: "replacement".into() },
+            3,
+        ));
+        config
+    }
+
+    #[tokio::test]
+    async fn renaming_enabled_flow_keeps_wan_targets_with_disabled_duplicate() {
+        let (flows, routes, _) = setup_wan_flows().await;
+        routes.take_batches();
+        let mut enabled = flows.insert(flow_with_wan_target()).await.unwrap();
+        let published = routes.take_batches();
+        assert_eq!(routes.target_ifaces_v4(7), [(42, 3)]);
+        assert_eq!(routes.target_ifaces_v6(7), [(42, 3)]);
+
+        let disabled = FlowConfig { enable: false, flow_match_rules: vec![], ..flow() };
+        flows.store.upsert_unchecked(disabled).await.unwrap();
+        enabled.name = "renamed".into();
+        let mut enabled = flows.update(enabled).await.unwrap();
+        // Check the entire publication: a clear can be hidden by a later
+        // unchanged selector in the recording dataplane's final state.
+        assert_eq!(routes.take_batches(), published);
+        flows.sync_all_flow_wan_targets().await;
+        assert_eq!(routes.take_batches(), published);
+
+        enabled.enable = false;
+        flows.update(enabled).await.unwrap();
+        assert_eq!(routes.take_batches(), [WanTargetBatch::clear(7)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn superseded_deletion_cannot_clear_replacement_wan_targets() {
+        let (flows, routes, marks) = setup_wan_flows().await;
+        let old = flows.insert(flow()).await.unwrap();
+        let (ready, resume, applied) = marks.pause_next_build();
+        let deleting = flows.clone();
+        let deletion = tokio::spawn(async move { deleting.delete_or_err(old.id).await.unwrap() });
+        tokio::time::timeout(Duration::from_secs(5), ready).await.unwrap().unwrap();
+
+        let new = flows.insert(flow_with_wan_target()).await.unwrap();
+        let assert_targets = || {
+            assert_eq!(routes.target_ifaces_v4(new.flow_id), [(42, 3)]);
+            assert_eq!(routes.target_ifaces_v6(new.flow_id), [(42, 3)]);
+        };
+        assert_targets();
+        resume.send(()).unwrap();
+        deletion.await.unwrap();
+        assert!(!applied.await.unwrap());
+        assert_targets();
+
+        flows.delete_or_err(new.id).await.unwrap();
+        assert!(routes.target_ifaces_v4(new.flow_id).is_empty());
+        assert!(routes.target_ifaces_v6(new.flow_id).is_empty());
     }
 
     #[tokio::test]
@@ -278,13 +486,15 @@ mod tests {
         }
 
         let (dns_tx, _dns_rx) = mpsc::channel(8);
+        let dst_ip_rules =
+            DstIpRuleService::new_for_test(&provider, Arc::new(NoopFlowRuleDataplane)).await;
         let _flow_service = FlowRuleService::new(
             provider,
             dns_tx,
             route_service.clone(),
             events.subscribe_device(),
             events.subscribe_wan_changes(),
-            Arc::new(NoopFlowRuleDataplane),
+            dst_ip_rules,
         )
         .await;
 

@@ -125,6 +125,15 @@ pub(crate) async fn build_app(
     );
     route_service.spawn_kernel_default_sync_loop();
 
+    let geo_ip_service =
+        GeoIpService::new(db_store_provider.clone(), dst_ip_service_tx.clone()).await;
+    let dst_ip_rule_service = DstIpRuleService::new(
+        db_store_provider.clone(),
+        geo_ip_service.clone(),
+        dst_ip_service_tx.subscribe(),
+        ebpf_rt.clone().flow_rules(),
+    )
+    .await;
     let flow_rule_service = startup_phase!(
         "flow_rule_service.new",
         FlowRuleService::new(
@@ -133,7 +142,7 @@ pub(crate) async fn build_app(
             route_service.clone(),
             event_handle.subscribe_device(),
             event_handle.subscribe_wan_changes(),
-            ebpf_rt.clone().flow_rules(),
+            dst_ip_rule_service.clone(),
         )
         .await
     );
@@ -285,15 +294,6 @@ pub(crate) async fn build_app(
     )
     .await;
 
-    let geo_ip_service =
-        GeoIpService::new(db_store_provider.clone(), dst_ip_service_tx.clone()).await;
-    let dst_ip_rule_service = DstIpRuleService::new(
-        db_store_provider.clone(),
-        geo_ip_service.clone(),
-        dst_ip_service_tx.subscribe(),
-        ebpf_rt.clone().flow_rules(),
-    )
-    .await;
     let firewall_blacklist_service = FirewallBlacklistService::new(
         db_store_provider.clone(),
         geo_ip_service.clone(),

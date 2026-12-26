@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::maps;
 use crate::runtime::EbpfRuntime;
-use landscape_common::domain::flow::dataplane::FlowRuleDataplane;
+use landscape_common::domain::flow::dataplane::{DstMarkUpdate, FlowRuleDataplane};
 use landscape_common::domain::lan::ipv6::dataplane::Ip6DaoFilterDataplane;
 use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
 use landscape_common::domain::lan::route::dataplane::LanRouteDataplane;
@@ -498,11 +498,21 @@ impl EbpfFlowRuleDataplane {
 
 impl FlowRuleDataplane for EbpfFlowRuleDataplane {
     fn sync_flow_matches(&self, configs: &[landscape_common::domain::flow::RuntimeFlowConfig]) {
-        if let Err(e) =
-            maps::flow::reconcile_flow_match_map(&self.rt.paths, self.rt.route_cache(), configs)
-        {
-            tracing::error!("reconcile flow match map error: {e:?}");
+        if let Err(error) = self.try_sync_flow_matches(configs) {
+            tracing::error!("reconcile flow match map error: {error}");
         }
+    }
+
+    fn try_sync_flow_matches(
+        &self,
+        configs: &[landscape_common::domain::flow::RuntimeFlowConfig],
+    ) -> Result<(), String> {
+        maps::flow::reconcile_flow_match_map(&self.rt.paths, self.rt.route_cache(), configs)
+            .map_err(|error| {
+                // A failed batch may already have changed some match entries.
+                self.invalidate_lan_cache();
+                format!("{error:?}")
+            })
     }
 
     fn set_dst_ip_marks(
@@ -519,6 +529,33 @@ impl FlowRuleDataplane for EbpfFlowRuleDataplane {
         ports: Vec<landscape_common::domain::flow::ip_mark::PortMarkInfo>,
     ) {
         maps::flow_wanip::set_dst_port_marks(&self.rt.paths, flow_id, ports);
+    }
+
+    fn try_set_dst_marks(
+        &self,
+        flow_id: u32,
+        ips: Vec<landscape_common::domain::flow::ip_mark::IpMarkInfo>,
+        ports: Vec<landscape_common::domain::flow::ip_mark::PortMarkInfo>,
+    ) -> Result<(), String> {
+        maps::flow_wanip::try_set_dst_marks(&self.rt.paths, flow_id, &ips, Some(&ports))
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    fn try_set_dst_marks_if_current(
+        &self,
+        flow_id: u32,
+        ips: Vec<landscape_common::domain::flow::ip_mark::IpMarkInfo>,
+        ports: Vec<landscape_common::domain::flow::ip_mark::PortMarkInfo>,
+        update: &DstMarkUpdate,
+    ) -> Result<bool, String> {
+        maps::flow_wanip::try_set_dst_marks_if_current(
+            &self.rt.paths,
+            flow_id,
+            &ips,
+            Some(&ports),
+            Some(update),
+        )
+        .map_err(|error| format!("{error:?}"))
     }
 
     fn invalidate_lan_cache(&self) {

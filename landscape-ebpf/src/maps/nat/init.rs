@@ -9,6 +9,7 @@ use std::mem::size_of;
 use std::path::Path;
 
 use libbpf_rs::{MapHandle, MapType};
+use nix::unistd::{SysconfVar, sysconf};
 
 use crate::bpf_error::LdEbpfResult;
 use crate::maps::{MapCreateSpec, ensure_pinned_map};
@@ -47,7 +48,7 @@ pub(crate) const NAT_METRIC_EVENTS_SPEC: MapCreateSpec = MapCreateSpec {
     inner: None,
 };
 
-/// `dpi_sample_events`: `BPF_MAP_TYPE_RINGBUF`, `1 << 23` bytes.
+/// Full-size declaration in `dpi_sample.h`, used when sampling is enabled.
 pub(crate) const DPI_SAMPLE_EVENTS_SPEC: MapCreateSpec = MapCreateSpec {
     map_type: MapType::RingBuf,
     name: DPI_SAMPLE_EVENTS_PIN,
@@ -70,7 +71,23 @@ pub fn init_nat_metric_events(path: &Path) -> LdEbpfResult<MapHandle> {
 
 /// Create or reuse the pinned `dpi_sample_events` ringbuf at `path`.
 pub fn init_dpi_sample_events(path: &Path) -> LdEbpfResult<MapHandle> {
-    ensure_pinned_map(&DPI_SAMPLE_EVENTS_SPEC, path)
+    init_dpi_sample_events_for_mode(path, crate::dpi::poc_enabled())
+}
+
+fn init_dpi_sample_events_for_mode(path: &Path, enabled: bool) -> LdEbpfResult<MapHandle> {
+    let mut spec = DPI_SAMPLE_EVENTS_SPEC;
+    if !enabled {
+        // TC NAT4 still references the map. Explicit fd reuse adopts the pin's
+        // capacity before libbpf checks it on load. Keep one data page while idle.
+        let page =
+            sysconf(SysconfVar::PAGE_SIZE).ok().flatten().and_then(|n| u32::try_from(n).ok());
+        if let Some(size) = page.filter(|n| n.is_power_of_two()) {
+            spec.max_entries = size;
+        } else {
+            tracing::warn!(?page, "invalid page size, keeping full DPI ring buffer");
+        }
+    }
+    ensure_pinned_map(&spec, path)
 }
 
 #[cfg(test)]
@@ -99,5 +116,44 @@ mod tests {
         let mut obj = std::mem::MaybeUninit::uninit();
         let open6 = XdpNat6SkelBuilder::default().open(&mut obj).expect("open anchor skel");
         crate::maps::assert_skel_map_matches(&open6.maps.nat6_static_map, &NAT6_STATIC_MAP_SPEC);
+    }
+
+    #[cfg(feature = "test-nat")]
+    #[test]
+    fn tc_nat4_reuses_dpi_ringbuf_across_mode_changes() {
+        use crate::landscape::pin_and_reuse_map;
+        use crate::skel::tc_nat4_v4::TcNat4V4SkelBuilder;
+        use crate::test_support::isolated_pin_root;
+        use libbpf_rs::{MapCore, skel::OpenSkel};
+
+        let root = isolated_pin_root("dpi-ringbuf");
+        let path = root.join(DPI_SAMPLE_EVENTS_PIN);
+        let page = u32::try_from(sysconf(SysconfVar::PAGE_SIZE).unwrap().unwrap()).unwrap();
+        assert!(page.is_power_of_two());
+        let mut previous_id = None;
+        for enabled in [false, true, false] {
+            let expected = if enabled { 1 << 23 } else { page };
+            let pinned = init_dpi_sample_events_for_mode(&path, enabled).unwrap();
+            let id = pinned.info().unwrap().info.id;
+            assert_eq!(pinned.max_entries(), expected);
+            assert_ne!(previous_id.replace(id), Some(id));
+            let reused = init_dpi_sample_events_for_mode(&path, enabled).unwrap();
+            assert_eq!(reused.info().unwrap().info.id, id);
+
+            let mut builder = TcNat4V4SkelBuilder::default();
+            builder.object_builder_mut().pin_root_path(&root).unwrap();
+            let mut obj = std::mem::MaybeUninit::uninit();
+            let mut open = builder.open(&mut obj).unwrap();
+            open.maps.rodata_data.as_deref_mut().unwrap().dpi_enabled = enabled;
+            pin_and_reuse_map(&mut open.maps.dpi_sample_events, &path).unwrap();
+            let skel = open.load().unwrap();
+            let loaded = &skel.maps.dpi_sample_events;
+            assert_eq!(loaded.info().unwrap().info.id, id);
+            assert_eq!(loaded.max_entries(), expected);
+            eprintln!(
+                "DPI enabled={enabled}, id={id}, capacity={expected}, memlock={:?}",
+                loaded.query_fdinfo().unwrap().memlock
+            );
+        }
     }
 }

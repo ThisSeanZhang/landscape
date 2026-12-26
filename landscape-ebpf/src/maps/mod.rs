@@ -233,6 +233,20 @@ pub(crate) struct InnerMapSpec {
     pub map_flags: u32,
 }
 
+impl InnerMapSpec {
+    /// Use the same layout for the temporary template and runtime inner maps.
+    fn create(&self, name: &str) -> libbpf_rs::Result<MapHandle> {
+        MapHandle::create(
+            self.map_type,
+            Some(name),
+            self.key_size,
+            self.value_size,
+            self.max_entries,
+            &map_create_opts(self.map_flags, None),
+        )
+    }
+}
+
 impl MapCreateSpec {
     /// True when an existing pinned map is still usable: same type, key/value
     /// sizes, max entries and map flags as this spec (mirrors the checks done
@@ -293,16 +307,8 @@ pub(crate) fn create_map_handle(spec: &MapCreateSpec) -> LdEbpfResult<MapHandle>
     let mut inner_template: Option<MapHandle> = None;
     let inner_fd = match &spec.inner {
         Some(inner) => {
-            let opts = map_create_opts(inner.map_flags, None);
             let inner_map = crate::bpf_ctx!(
-                MapHandle::create(
-                    inner.map_type,
-                    Some(inner.name),
-                    inner.key_size,
-                    inner.value_size,
-                    inner.max_entries,
-                    &opts,
-                ),
+                inner.create(inner.name),
                 "create inner template map `{}` failed",
                 inner.name
             )?;

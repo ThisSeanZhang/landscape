@@ -1,6 +1,7 @@
 use landscape_common::{
     concurrency::task_label,
     database::controller::ConfigStoreController,
+    database::error::DbError,
     database::store::{Change, ConfigStore},
     domain::flow::QOS_UNSET,
     domain::flow::ip_mark::{IpMarkInfo, WanIPRuleSource, WanIpRuleConfig},
@@ -165,7 +166,7 @@ impl GeoIpService {
     pub async fn convert_config_to_runtime_rule(
         &self,
         configs: Vec<WanIpRuleConfig>,
-    ) -> Vec<IpMarkInfo> {
+    ) -> Result<Vec<IpMarkInfo>, DbError> {
         // Keep one `IpMarkInfo` per CIDR. Building the candidates first and
         // deduplicating in place avoids a second full HashSet while large GEO
         // entries are being converted.
@@ -177,19 +178,16 @@ impl GeoIpService {
             for each in config.source.into_iter() {
                 match each {
                     WanIPRuleSource::GeoKey(config_key) => {
-                        if let Err(e) = self
+                        // A missing key contributes no prefixes. A read error can
+                        // occur mid-stream, so discard the entire partial result.
+                        let found = self
                             .cache
                             .extend_cidrs(&config_key.name, &config_key.key, &mut result, |cidr| {
                                 IpMarkInfo { mark, cidr, priority, qos }
                             })
-                            .await
-                        {
-                            tracing::error!(
-                                "load geo ip cache {}/{} failed: {}",
-                                config_key.name,
-                                config_key.key,
-                                e
-                            );
+                            .await?;
+                        if !found {
+                            tracing::debug!(name = %config_key.name, key = %config_key.key, "GeoIP key missing");
                         }
                     }
                     WanIPRuleSource::Config(cidr) => {
@@ -200,7 +198,7 @@ impl GeoIpService {
             }
         }
 
-        finalize_runtime_rules(result)
+        Ok(finalize_runtime_rules(result))
     }
 
     fn spawn_geo_task(
