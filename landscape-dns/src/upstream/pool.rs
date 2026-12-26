@@ -1,7 +1,12 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{
+    Arc, RwLock, Weak,
+    atomic::{AtomicU64, Ordering},
+};
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use hickory_resolver::net::NetError;
 use landscape_common::{
     domain::{dns::config::DnsUpstreamConfig, flow::mark::FLOW_ID_MASK},
     event::hub::AppliedRoutes,
@@ -28,11 +33,62 @@ pub(crate) struct PooledResolver {
     flow_id: u32,
     upstream: DnsUpstreamConfig,
     active: ArcSwap<LandscapeResolver>,
+    failure_log: FailureLog,
 }
 
 impl PooledResolver {
     pub(crate) fn current(&self) -> Arc<LandscapeResolver> {
         self.active.load_full()
+    }
+
+    /// Log a failed lookup of `domain` by one of the rules sharing this upstream.
+    pub(crate) fn log_failure(&self, flow_id: u32, rule_id: Uuid, domain: &str, err: &NetError) {
+        if let Some(suppressed) = self.failure_log.admit(Instant::now()) {
+            tracing::error!(flow_id, %rule_id, upstream_id = %self.upstream.id, domain, %err, suppressed, "DNS resolution failed");
+        }
+    }
+}
+
+/// An unreachable upstream fails every query, so each one logs at most one
+/// failure per interval.
+const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(10);
+
+#[derive(Debug)]
+struct FailureLog {
+    created: Instant,
+    /// Milliseconds after `created` from which the next failure is logged.
+    next: AtomicU64,
+    /// Failures skipped since the last logged one. Approximate under
+    /// concurrent failures.
+    suppressed: AtomicU64,
+}
+
+impl FailureLog {
+    fn new(created: Instant) -> Self {
+        Self {
+            created,
+            next: AtomicU64::new(0),
+            suppressed: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether to log a failure happening `now`; returns the number skipped
+    /// since the previous logged one.
+    fn admit(&self, now: Instant) -> Option<u64> {
+        let now = now.duration_since(self.created).as_millis() as u64;
+        let next = self.next.load(Ordering::Relaxed);
+        let following = now + FAILURE_LOG_INTERVAL.as_millis() as u64;
+        // Losing the exchange means that a concurrent failure gets logged.
+        if now < next
+            || self
+                .next
+                .compare_exchange(next, following, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            self.suppressed.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(self.suppressed.swap(0, Ordering::Relaxed))
     }
 }
 
@@ -89,6 +145,7 @@ impl ResolvePool {
                 upstream.clone(),
                 routes,
             )?),
+            failure_log: FailureLog::new(Instant::now()),
         });
         subscribers.retain(|(_, weak)| weak.strong_count() != 0);
         subscribers.push((dns_mark, Arc::downgrade(&resolver)));
@@ -159,6 +216,30 @@ mod tests {
 
     fn upstream() -> DnsUpstreamConfig {
         DnsUpstreamConfig::default()
+    }
+
+    #[test]
+    fn repeated_failures_are_logged_once_per_interval() {
+        let start = Instant::now();
+        let log = FailureLog::new(start);
+        assert_eq!(log.admit(start), Some(0));
+        assert_eq!(log.admit(start), None);
+        assert_eq!(log.admit(start + FAILURE_LOG_INTERVAL / 2), None);
+        assert_eq!(log.admit(start + FAILURE_LOG_INTERVAL), Some(2));
+        assert_eq!(log.admit(start + FAILURE_LOG_INTERVAL * 2), Some(0));
+    }
+
+    #[test]
+    fn concurrent_failures_are_logged_once() {
+        let start = Instant::now();
+        let log = FailureLog::new(start);
+        let logged: usize = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| (0..1_000).filter(|_| log.admit(start).is_some()).count()))
+                .collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).sum()
+        });
+        assert_eq!(logged, 1);
     }
 
     #[tokio::test]
